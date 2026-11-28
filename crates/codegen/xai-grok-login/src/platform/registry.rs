@@ -2,8 +2,8 @@
 //!
 //! One line per platform. Everything else in the codebase iterates this list.
 
-use super::grok::GrokPlatform;
 use super::Platform;
+use super::grok::GrokPlatform;
 
 static GROK_PLATFORM: GrokPlatform = GrokPlatform;
 

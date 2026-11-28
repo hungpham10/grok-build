@@ -3110,7 +3110,12 @@ fn apply_global_scalar_defaults(
 pub(crate) fn default_model_entries(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntry> {
     default_models(endpoints)
         .into_iter()
-        .map(|(key, entry)| (key, ModelEntry::from_config_entry(&entry, PlatformId::default())))
+        .map(|(key, entry)| {
+            (
+                key,
+                ModelEntry::from_config_entry(&entry, PlatformId::default()),
+            )
+        })
         .collect()
 }
 /// Resolve a model against the available model map.

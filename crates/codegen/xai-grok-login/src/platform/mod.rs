@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
-use crate::config::GrokComConfig;
 use crate::AuthManager;
+use crate::config::GrokComConfig;
 use xai_grok_config::EndpointsConfig;
 
 pub mod catalog;
@@ -100,8 +100,7 @@ impl PlatformCredential {
     }
 
     pub fn is_expired(&self, skew: chrono::Duration) -> bool {
-        self.expires_at
-            .is_some_and(|at| at <= Utc::now() + skew)
+        self.expires_at.is_some_and(|at| at <= Utc::now() + skew)
     }
 }
 
@@ -162,7 +161,10 @@ pub trait Platform: Send + Sync {
     fn credential(&self, ctx: &PlatformContext<'_>) -> Option<PlatformCredential>;
 
     /// Run an interactive login and return the fresh credential.
-    fn login<'a>(&'a self, ctx: LoginContext<'a>) -> BoxFuture<'a, anyhow::Result<PlatformCredential>>;
+    fn login<'a>(
+        &'a self,
+        ctx: LoginContext<'a>,
+    ) -> BoxFuture<'a, anyhow::Result<PlatformCredential>>;
 
     /// Clear this platform's stored credential.
     fn logout(&self, ctx: &PlatformContext<'_>) -> anyhow::Result<()>;

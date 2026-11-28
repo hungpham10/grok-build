@@ -150,7 +150,6 @@ pub fn migrate_legacy_auth_json(grok_home: &Path) -> std::io::Result<MigrationOu
     Ok(MigrationOutcome::Migrated)
 }
 
-
 pub fn read_auth_json(auth_file: &Path) -> std::io::Result<AuthStore> {
     read_auth_json_as(Distribution::current(), auth_file)
 }

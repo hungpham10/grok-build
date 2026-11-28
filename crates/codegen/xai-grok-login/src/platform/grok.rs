@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use super::catalog::{CatalogSource, UsageSource};
 use super::{
-    BoxFuture, LoginContext, Platform, PlatformContext, PlatformCredential, WireDefaults, GROK,
+    BoxFuture, GROK, LoginContext, Platform, PlatformContext, PlatformCredential, WireDefaults,
 };
 use crate::AuthManager;
 
@@ -83,7 +83,9 @@ impl Platform for GrokPlatform {
                 return Ok(Some(super::into_credential(&auth)));
             }
             match manager.get_valid_token().await {
-                Ok(_) => Ok(manager.current_wire_valid().map(|a| super::into_credential(&a))),
+                Ok(_) => Ok(manager
+                    .current_wire_valid()
+                    .map(|a| super::into_credential(&a))),
                 Err(error) => {
                     tracing::warn!(%error, "grok platform: token refresh failed");
                     Ok(None)
@@ -101,10 +103,7 @@ impl Platform for GrokPlatform {
     }
 
     fn request_headers(&self, cred: &PlatformCredential) -> Vec<(String, String)> {
-        let mut headers = vec![(
-            "X-XAI-Token-Auth".to_owned(),
-            "xai-grok-cli".to_owned(),
-        )];
+        let mut headers = vec![("X-XAI-Token-Auth".to_owned(), "xai-grok-cli".to_owned())];
         if let Some(user_id) = cred.field("user_id") {
             headers.push(("x-userid".to_owned(), user_id.to_owned()));
         }
