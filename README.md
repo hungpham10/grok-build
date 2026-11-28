@@ -119,6 +119,16 @@ cargo clippy -p <crate>       # lint config: clippy.toml at the repo root
 cargo fmt --all               # rustfmt.toml at the repo root
 ```
 
+GitHub Actions (`.github/workflows/ci.yml`) runs `cargo fmt --check`, builds
+`xai-grok-pager-bin`, and tests that package on pull requests and pushes to
+`main`.
+
+To publish binaries, bump `version` in
+`crates/codegen/xai-grok-pager-bin/Cargo.toml` and push an annotated tag
+`vX.Y.Z` that matches it. `.github/workflows/release.yml` builds macOS
+(arm64 and x86_64) and Linux (x86_64 and arm64) archives named
+`grok-<target>.tar.gz`, each containing a `grok` binary, plus `SHA256SUMS`.
+
 ## Contributing
 
 > [!NOTE]
