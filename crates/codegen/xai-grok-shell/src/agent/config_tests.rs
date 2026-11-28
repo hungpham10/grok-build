@@ -7750,7 +7750,11 @@ fn slug_inherited_unmarked_capabilities_menu_keeps_no_default_effort() {
     let parsed =
         crate::remote::client::parse_remote_model_value(&row, "https://test.example.com/v1")
             .expect("row parses");
-    let entry = resolve_row_with_menu_donor("grok-4.6", "", ModelEntry::from_config_entry(&parsed));
+    let entry = resolve_row_with_menu_donor(
+        "grok-4.6",
+        "",
+        ModelEntry::from_config_entry(&parsed, xai_grok_login::PlatformId::default()),
+    );
     assert_eq!(effort_ids(&entry.info), ["low", "medium", "high", "xhigh"]);
     assert!(entry.info.supports_reasoning_effort);
     assert!(entry.info.reasoning_effort_server_default);
@@ -7800,7 +7804,7 @@ fn capabilities_menu_without_default_resolves_to_no_reasoning_effort() {
     let mut prefetched = IndexMap::new();
     prefetched.insert(
         "grok-4.6-build".to_owned(),
-        ModelEntry::from_config_entry(&parsed),
+        ModelEntry::from_config_entry(&parsed, xai_grok_login::PlatformId::default()),
     );
     let info = resolve_model_list(&cfg, Some(prefetched))
         .shift_remove("grok-4.6-build")
