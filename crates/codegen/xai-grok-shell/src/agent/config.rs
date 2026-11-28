@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use xai_grok_agent::prompt::skills::SkillsConfig;
 use xai_grok_config::{Capability, Distribution};
-use xai_grok_login::{AuthManager, GrokComConfig};
+use xai_grok_login::{AuthManager, GrokComConfig, PlatformId};
 use xai_grok_sampler::{AuthScheme, SamplerConfig};
 use xai_grok_sampling_types::{
     CONTEXT_WINDOWS_META_KEY, CompactionAtTokens, CompactionsRemaining, MODEL_NOTICE_META_KEY,
@@ -3110,7 +3110,7 @@ fn apply_global_scalar_defaults(
 pub(crate) fn default_model_entries(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntry> {
     default_models(endpoints)
         .into_iter()
-        .map(|(key, entry)| (key, ModelEntry::from_config_entry(&entry)))
+        .map(|(key, entry)| (key, ModelEntry::from_config_entry(&entry, PlatformId::default())))
         .collect()
 }
 /// Resolve a model against the available model map.
@@ -3755,6 +3755,9 @@ pub struct ModelInfo {
     /// See [`LazinessDetectorPerModelConfig`].
     #[serde(default)]
     pub laziness_detector: LazinessDetectorPerModelConfig,
+    /// The platform this model belongs to (e.g. "grok", "chatgpt").
+    #[serde(default)]
+    pub platform: PlatformId,
 }
 impl Default for ModelInfo {
     /// [`Self::fallback`] with an empty slug, so construction sites (tests especially) can use `..Default::default()`
@@ -3809,9 +3812,10 @@ impl ModelInfo {
             stream_tool_calls: None,
             reasoning_summary: None,
             laziness_detector: LazinessDetectorPerModelConfig::default(),
+            platform: PlatformId::default(),
         }
     }
-    pub(crate) fn from_config(entry: &ModelEntryConfig) -> Self {
+    pub(crate) fn from_config(entry: &ModelEntryConfig, platform: PlatformId) -> Self {
         ModelInfo {
             user_selectable: true,
             id: entry.id.clone(),
@@ -3854,6 +3858,7 @@ impl ModelInfo {
             stream_tool_calls: entry.stream_tool_calls,
             reasoning_summary: entry.reasoning_summary,
             laziness_detector: entry.laziness_detector.clone(),
+            platform,
         }
     }
     /// Whether `id` is one of the ids this model sends: its own, or the one it uses at some effort.
@@ -3950,9 +3955,9 @@ impl ModelEntry {
     pub fn info(&self) -> &ModelInfo {
         &self.info
     }
-    pub(crate) fn from_config_entry(entry: &ModelEntryConfig) -> Self {
+    pub(crate) fn from_config_entry(entry: &ModelEntryConfig, platform: PlatformId) -> Self {
         Self {
-            info: ModelInfo::from_config(entry),
+            info: ModelInfo::from_config(entry, platform),
             mtls_cert_dir: None,
             api_key: entry.api_key.clone(),
             env_key: entry.env_key.clone(),
@@ -4567,6 +4572,7 @@ pub(crate) fn resolve_aux_model_sampling_config(
                 stream_tool_calls: None,
                 reasoning_summary: None,
                 laziness_detector: LazinessDetectorPerModelConfig::default(),
+                platform: PlatformId::default(),
             },
             mtls_cert_dir: None,
             api_key: Some(bearer),
@@ -4802,6 +4808,7 @@ fn resolve_hidden_default_web_search_sampling_config(
             stream_tool_calls: None,
             reasoning_summary: None,
             laziness_detector: LazinessDetectorPerModelConfig::default(),
+            platform: PlatformId::default(),
         },
         mtls_cert_dir: None,
         api_key: None,

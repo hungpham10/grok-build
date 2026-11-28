@@ -17,7 +17,7 @@ pub(crate) fn build_prefetched_map(
     let mut map: IndexMap<String, ModelEntry> = IndexMap::with_capacity(models.len());
     for model in models {
         let key = model.id.clone().unwrap_or_else(|| model.model.clone());
-        let info = config::ModelInfo::from_config(&model);
+        let info = config::ModelInfo::from_config(&model, PlatformId::default());
         let entry = ModelEntry {
             info,
             mtls_cert_dir: None,

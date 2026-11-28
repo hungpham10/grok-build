@@ -4966,7 +4966,7 @@ pub(crate) fn execute(
                             }
                             let grok_home = xai_grok_shell::util::grok_home::grok_home();
                             let store = xai_grok_login::read_auth_json(
-                                    &grok_home.join("auth.json"),
+                                    &xai_grok_login::storage::auth_json_path(&grok_home),
                                 )
                                 .ok()?;
                             let scope = xai_grok_login::GrokComConfig::default()

@@ -41,19 +41,115 @@ impl AuthFileLock {
     }
 }
 
+/// Directory holding one credential file per platform.
+pub const CREDENTIALS_DIR: &str = "credentials";
+
+/// `~/.grok/credentials`, created on first write with owner-only permissions.
+pub fn credentials_dir(grok_home: &Path) -> PathBuf {
+    grok_home.join(CREDENTIALS_DIR)
+}
+
+/// `<grok_home>/credentials/<platform>.json`.
+pub fn credentials_path(grok_home: &Path, platform: &str) -> PathBuf {
+    credentials_dir(grok_home).join(format!("{platform}.json"))
+}
+
+/// Create the credentials directory with `0700` permissions when missing.
+pub fn ensure_credentials_dir(grok_home: &Path) -> std::io::Result<PathBuf> {
+    let dir = credentials_dir(grok_home);
+    std::fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Best-effort: a pre-existing dir with wider bits is tightened here too.
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(dir)
+}
+
 /// Shared by the auth manager and the managed-config identity reads: a reader that bypasses it
 /// splits "who is signed in" between the two.
 // Empty override (e.g. an unexpanded `$VAR`) is treated as unset; non-UTF-8 preserved.
 fn resolve_auth_json_path(grok_auth_path: Option<OsString>, grok_home: &Path) -> PathBuf {
     match grok_auth_path {
         Some(p) if !p.is_empty() => PathBuf::from(p),
-        _ => grok_home.join("auth.json"),
+        _ => credentials_path(grok_home, crate::platform::GROK),
     }
 }
 
+/// Where this build reads and writes the xAI credential.
+///
+/// `GROK_AUTH_PATH` still overrides; otherwise the canonical location is
+/// `~/.grok/credentials/grok.json` (see [`migrate_legacy_auth_json`]).
 pub fn auth_json_path(grok_home: &Path) -> PathBuf {
     resolve_auth_json_path(std::env::var_os("GROK_AUTH_PATH"), grok_home)
 }
+
+/// What a call to [`migrate_legacy_auth_json`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MigrationOutcome {
+    /// A `GROK_AUTH_PATH` override is in force; nothing was touched.
+    OverrideActive,
+    /// The canonical file already existed.
+    AlreadyMigrated,
+    /// No legacy `auth.json` was found.
+    NoLegacyFile,
+    /// The legacy store was copied to `credentials/grok.json`.
+    Migrated,
+}
+
+/// Move a pre-`credentials/` `auth.json` to the canonical per-platform location.
+///
+/// The on-disk shape is unchanged (a scope-keyed `AuthStore`), so nothing but
+/// the path moves. On Unix the legacy name is left behind as a symlink so a
+/// concurrently running older binary keeps sharing the same file.
+pub fn migrate_legacy_auth_json(grok_home: &Path) -> std::io::Result<MigrationOutcome> {
+    if std::env::var_os("GROK_AUTH_PATH").is_some_and(|value| !value.is_empty()) {
+        return Ok(MigrationOutcome::OverrideActive);
+    }
+
+    let target = credentials_path(grok_home, crate::platform::GROK);
+    if target.exists() {
+        return Ok(MigrationOutcome::AlreadyMigrated);
+    }
+
+    let legacy = grok_home.join("auth.json");
+    if !legacy.exists() {
+        return Ok(MigrationOutcome::NoLegacyFile);
+    }
+
+    let store = match read_auth_json(&legacy) {
+        Ok(store) => store,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(MigrationOutcome::NoLegacyFile);
+        }
+        Err(error) => return Err(error),
+    };
+
+    ensure_credentials_dir(grok_home)?;
+    write_auth_json(&target, &store)?;
+
+    #[cfg(unix)]
+    {
+        let retired = grok_home.join("auth.json.migrated");
+        if std::fs::rename(&legacy, &retired).is_ok() {
+            if std::os::unix::fs::symlink(&target, &legacy).is_err() {
+                // Put the original back rather than leaving the old name missing.
+                let _ = std::fs::rename(&retired, &legacy);
+            }
+        }
+    }
+
+    xai_grok_telemetry::unified_log::info(
+        "auth: migrated auth.json to credentials/grok.json",
+        None,
+        Some(serde_json::json!({
+            "target": target.display().to_string(),
+        })),
+    );
+    Ok(MigrationOutcome::Migrated)
+}
+
 
 pub fn read_auth_json(auth_file: &Path) -> std::io::Result<AuthStore> {
     read_auth_json_as(Distribution::current(), auth_file)
