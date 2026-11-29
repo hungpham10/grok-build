@@ -168,6 +168,8 @@ A handful of commands only work in one of the two modes, because the surface the
 
 Enter plan mode.
 
+When plan mode activates, you can optionally use a different model for planning than for implementation. Configure this with `[plan] planner_model`, `[plan] build_model`, and `[plan] switch_on_approve` in `config.toml` (see [Plan Mode](19-plan-mode.md#model-per-phase)). The plan is stored in `plan.md` in the session directory, or kept in memory if `[plan] write_plan_file = false`.
+
 ```
 /plan [description]
 ```
@@ -177,7 +179,6 @@ Enter plan mode.
 Open a preview of the current saved plan. Aliases: `/show-plan`, `/plan-view`.
 
 ---
-
 ## Memory
 
 `/flush` and `/dream` require memory enabled through `GROK_MEMORY=1`, `[memory] enabled = true`, or managed remote settings. `/memory` is available whenever a memory store is configured for the session, including when `[memory] enabled = false` turned memory off, so you can browse saved notes and turn memory on for the session from inside the modal. It is hidden only when no memory store is configured, or when `--no-memory` / `GROK_MEMORY=0` turned memory off for the whole process. `/remember` is always available.
