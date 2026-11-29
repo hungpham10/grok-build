@@ -276,6 +276,7 @@ mod spawn;
 use super::acp_types::*;
 pub use spawn::SessionThread;
 pub(crate) use spawn::*;
+pub use model_switch::*;
 /// Client-registered hook gates (the `x.ai/hooks/run` reverse request).
 mod hooks;
 pub(crate) struct InputItem {
@@ -934,6 +935,14 @@ pub(crate) struct SessionActor {
     /// All plan mode logic lives in `plan_mode.rs`; the session actor just calls into the tracker at the appropriate points.
     /// `Arc`-shared with the notification bridge so `PlanModeEntered` / `PlanModeExited` tool notifications can transition state directly.
     pub(crate) plan_mode: Arc<parking_lot::Mutex<crate::session::plan_mode::PlanModeTracker>>,
+    /// Resolved plan mode model configuration (planner and builder models, switch timing).
+    /// Initialized from `Config::resolve_plan_models()` at spawn.
+    pub(crate) plan_models: crate::agent::config::PlanModels,
+    /// Pre-plan model ID, stored when entering plan mode so it can be restored on cancel/abandon.
+    /// Wrapped in Mutex for interior mutability from async contexts.
+    pub(crate) pre_plan_model: parking_lot::Mutex<Option<String>>,
+    /// Queued plan model switch for next turn boundary (when turn was in flight at activation).
+    pub(crate) pending_plan_model_switch: std::sync::atomic::AtomicBool,
     /// Whether goal mode (`/goal`) is enabled for this session (feature flag).
     pub(crate) goal_enabled: bool,
     pub(crate) background_workflows_enabled: bool,

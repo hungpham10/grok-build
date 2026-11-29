@@ -13772,6 +13772,7 @@ dependencies = [
  "which",
  "xai-dirs",
  "xai-grok-env",
+ "xai-grok-sampling-types",
  "xai-grok-version",
  "xai-tty-utils",
 ]

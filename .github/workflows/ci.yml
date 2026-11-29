@@ -23,7 +23,12 @@ jobs:
   fmt-build-test:
     name: fmt + build + test
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
+    # cargo-llvm-cov sets its own RUSTC_WRAPPER, so the coverage steps below
+    # drop the workflow-level sccache wrapper via `env -u RUSTC_WRAPPER`
+    # rather than chaining the two.
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
 
@@ -51,7 +56,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.94.0
         with:
-          components: rustfmt
+          components: rustfmt,llvm-tools-preview
           toolchain: 1.94.0
 
       - uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
@@ -60,79 +65,34 @@ jobs:
         with:
           shared-key: grok-pager-bin
 
+      - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2
+        with:
+          tool: cargo-llvm-cov
+
       - name: cargo fmt --check
         run: cargo fmt --all --check
 
       - name: cargo build
         run: cargo build -p xai-grok-pager-bin --locked
 
-      - name: cargo test
-        run: cargo test -p xai-grok-pager-bin --locked
-
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats
-
-  coverage:
-    name: coverage
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    env:
-      # cargo-llvm-cov needs the real rustc, so the workflow-level sccache
-      # wrapper is disabled here. Cargo treats an empty RUSTC_WRAPPER as unset.
-      RUSTC_WRAPPER: ""
-      CARGO_INCREMENTAL: "0"
-      LLVM_COV_TARGET_DIR: target/coverage
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
-
-      - name: Free runner disk space
-        run: |
-          df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL \
-            /usr/local/.ghcup /usr/share/swift /usr/local/share/boost \
-            /usr/local/lib/node_modules /usr/local/julia* /opt/microsoft
-          df -h /
-
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update -y
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            pkg-config build-essential unzip curl ca-certificates
-
-      - name: Install protoc 29.3
-        run: |
-          set -euo pipefail
-          curl -fsSL -o /tmp/protoc.zip \
-            https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-linux-x86_64.zip
-          sudo unzip -o /tmp/protoc.zip -d /usr/local bin/protoc
-          protoc --version
-
-      - uses: dtolnay/rust-toolchain@1.94.0
-        with:
-          components: llvm-tools-preview
-          toolchain: 1.94.0
-
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
-        with:
-          shared-key: coverage
-
-      - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2
-        with:
-          tool: cargo-llvm-cov
-
       - name: Clean coverage data
-        run: cargo llvm-cov clean --workspace
+        run: env -u RUSTC_WRAPPER cargo llvm-cov clean --workspace
 
-      # Same package scope as the test job above. Widen by adding -p flags
-      # once the other crates' test suites are green in CI.
-      - name: Run tests with coverage
-        run: cargo llvm-cov test -p xai-grok-pager-bin --locked --no-fail-fast --no-report
+      # Runs the package's test suite under coverage; this is the test gate.
+      # Widen scope by adding -p flags once other crates' suites are green.
+      #
+      # cargo-llvm-cov installs its own RUSTC_WRAPPER, so dropping the
+      # workflow-level sccache wrapper avoids chaining the two. It also builds
+      # into target/llvm-cov-target, so instrumented artifacts never mix with
+      # the plain sccache-built ones from `cargo build`.
+      - name: cargo test (with coverage)
+        run: env -u RUSTC_WRAPPER cargo llvm-cov test -p xai-grok-pager-bin --locked --no-fail-fast --no-report
 
       - name: Generate coverage report (lcov)
         run: |
           mkdir -p ./target/coverage
-          cargo llvm-cov report --lcov --output-path ./target/coverage/lcov.info
+          env -u RUSTC_WRAPPER cargo llvm-cov report \
+            --lcov --output-path ./target/coverage/lcov.info
 
       - name: Upload to Codecov
         uses: codecov/codecov-action@5a1091511ad55cbe89839c7260b706298ca349f7 # v5
@@ -142,3 +102,7 @@ jobs:
           files: ./target/coverage/lcov.info
           verbose: true
           fail_ci_if_error: false
+
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats

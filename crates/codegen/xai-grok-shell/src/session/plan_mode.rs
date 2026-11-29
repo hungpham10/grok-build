@@ -43,6 +43,10 @@ pub struct PlanModeTracker {
     /// Lives inside the session directory:
     /// `~/.grok/sessions/<cwd>/<session_id>/plan.md`
     plan_file_path: PathBuf,
+    /// Pre-plan model ID, stored when entering plan mode so it can be restored on cancel/abandon.
+    pre_plan_model: Option<String>,
+    /// Whether a build model switch is queued for the next turn (for `next_turn` timing).
+    pending_build_model: bool,
 }
 /// A buffered mid-turn activation reminder plus the state needed to roll the activation back if it is withdrawn before delivery.
 struct PendingActivation {
@@ -63,6 +67,12 @@ pub struct PlanModeSnapshot {
     /// Survives process restart so the pager can restore approval chrome without treating every Active session that has a plan.md as pending.
     #[serde(default)]
     pub awaiting_plan_approval: bool,
+    /// Pre-plan model ID, stored when entering plan mode so it can be restored on cancel/abandon.
+    #[serde(default)]
+    pub pre_plan_model: Option<String>,
+    /// Whether a build model switch is queued for the next turn (for `next_turn` timing).
+    #[serde(default)]
+    pub pending_build_model: bool,
 }
 impl PlanModeTracker {
     /// Create a new tracker. `session_dir` is the session's storage
@@ -76,6 +86,8 @@ impl PlanModeTracker {
             awaiting_plan_approval: false,
             pending_activation: None,
             plan_file_path: session_dir.join("plan.md"),
+            pre_plan_model: None,
+            pending_build_model: false,
         }
     }
     /// `session_dir` is used to recompute `plan_file_path`.
@@ -100,6 +112,8 @@ impl PlanModeTracker {
             awaiting_plan_approval: snapshot.awaiting_plan_approval,
             pending_activation: None,
             plan_file_path: session_dir.join("plan.md"),
+            pre_plan_model: snapshot.pre_plan_model,
+            pending_build_model: snapshot.pending_build_model,
         }
     }
     /// Mark that the client is waiting on plan approval (`exit_plan_mode` parked).
@@ -117,6 +131,8 @@ impl PlanModeTracker {
             awaiting_plan_approval: self.awaiting_plan_approval,
             reminder_count: self.reminder_count,
             pending_exit_reminder: self.pending_exit_reminder,
+            pre_plan_model: self.pre_plan_model.clone(),
+            pending_build_model: self.pending_build_model,
         }
     }
     pub fn state(&self) -> PlanModeState {
@@ -229,6 +245,7 @@ impl PlanModeTracker {
         self.reminder_count = 0;
         self.awaiting_plan_approval = false;
         self.pending_activation = None;
+        self.pending_build_model = false;
         true
     }
     /// Client toggled plan mode OFF.
@@ -285,6 +302,14 @@ impl PlanModeTracker {
             self.reminder_count = 0;
             self.pending_activation = None;
         }
+    }
+    /// Queue a build model switch for the next turn (for `next_turn` timing).
+    pub(crate) fn queue_pending_build_model(&mut self) {
+        self.pending_build_model = true;
+    }
+    /// Take the queued build model switch flag (for next turn application).
+    pub(crate) fn take_pending_build_model(&mut self) -> bool {
+        std::mem::take(&mut self.pending_build_model)
     }
 }
 /// Returns a MiniJinja template string with `${{ tools.by_kind.X }}` and `${{ plan_path }}` / `${{ plan_has_content }}` placeholders.

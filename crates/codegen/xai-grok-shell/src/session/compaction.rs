@@ -5,6 +5,7 @@ use super::SessionActor;
 use super::is_project_instructions;
 use crate::extensions::notification::MODEL_FAMILY_SWITCH_COMPACT_BANNER;
 use crate::remote::DEFAULT_CONTEXT_WINDOW;
+use super::memory_dream::MemoryFlushSnapshot;
 use crate::session::compaction_config::{
     AsyncCompactionCache, SUPPRESS_AUTH, SUPPRESS_NONE, SUPPRESS_STICKY, SUPPRESS_TURN,
     SUPPRESS_UNTIL_SUCCESS,
@@ -532,44 +533,36 @@ impl SessionActor {
     ///
     /// The counter is incremented before the flush check so the once-per-cycle guard does not suppress the first eligible flush.
     async fn maybe_pre_compaction_flush(
-        self: &Arc<Self>,
+        &self,
         total_tokens: u64,
         context_window: u64,
-        trigger: &'static str,
+        trigger: String,
     ) {
-        let compaction_count = self
-            .compaction
-            .count
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            + 1;
-        if !self.agent.borrow().compaction_policy().memory_flush_enabled {
+        // Extract all needed data before the async block to avoid capturing `self`
+        let session = self.clone();
+        let trigger = trigger.clone();
+        let threshold_percent = session.compaction.threshold_percent.get();
+        let flush_config = session.memory.flush_config.clone();
+        let last_flush = session.memory.last_flush_compaction.load(std::sync::atomic::Ordering::Relaxed);
+        let compaction_count = session.compaction.count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let flush_enabled = session.agent.borrow().compaction_policy().memory_flush_enabled;
+        if !flush_enabled {
             return;
         }
-        let last_flush = self
-            .memory
-            .last_flush_compaction
-            .load(std::sync::atomic::Ordering::Relaxed);
-        if xai_grok_memory::flush::should_flush(
+        let should_flush = xai_grok_memory::flush::should_flush(
             total_tokens,
             context_window,
-            self.compaction.threshold_percent.get(),
-            &self.memory.flush_config,
+            threshold_percent,
+            &flush_config,
             last_flush,
             compaction_count,
-        ) {
-            let snapshot = self.snapshot_memory_flush_state().await;
-            tokio::task::spawn_local({
-                let session = self.clone();
-                async move {
-                    if session.run_memory_flush(trigger, Some(snapshot)).await {
-                        session
-                            .memory
-                            .last_flush_compaction
-                            .store(compaction_count, std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
-            });
+        );
+        if !should_flush {
+            return;
         }
+        let snapshot = session.snapshot_memory_flush_state().await;
+        let _ = session.run_memory_flush(&trigger, Some(snapshot)).await;
+        session.memory.last_flush_compaction.store(compaction_count, std::sync::atomic::Ordering::Relaxed);
     }
     /// Tag the current `session.compact` span with `mode` (and `detail`, for `segments`), the A/B variant key for grouping outcomes in telemetry.
     fn record_compaction_variant(&self) {
@@ -605,7 +598,7 @@ impl SessionActor {
             .as_ref()
             .map(|c| c.context_window.get())
             .unwrap_or(DEFAULT_CONTEXT_WINDOW);
-        self.maybe_pre_compaction_flush(total_tokens, context_window, "pre_compaction")
+        self.maybe_pre_compaction_flush(total_tokens, context_window, "pre_compaction".to_string())
             .await;
         if let Err(e) = self
             .run_compact_inner(
@@ -2303,7 +2296,7 @@ impl SessionActor {
         )
     )]
     pub(crate) async fn run_compact_only(
-        self: &Arc<Self>,
+        &self,
         trigger_info: AutoCompactTriggerInfo,
         lossy_input: bool,
     ) -> Result<(), acp::Error> {
@@ -2334,7 +2327,7 @@ impl SessionActor {
         self.maybe_pre_compaction_flush(
             trigger_info.tokens_used,
             trigger_info.context_window,
-            "pre_compact_on_error",
+            "pre_compact_on_error".to_string(),
         )
         .await;
         let compact_start = std::time::Instant::now();

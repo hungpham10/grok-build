@@ -158,7 +158,10 @@ impl xai_tool_runtime::Tool for ExitPlanModeTool {
                     "Exiting plan mode with plan content"
                 );
 
-                let message = "Your plan has been approved. You can now start coding.".to_owned();
+                let message = format!(
+                    "Your plan has been approved. You can now start coding.\n\nPlan file: {}",
+                    plan_file_path
+                );
 
                 Ok(ExitPlanModeOutput::PlanReady {
                     message,
@@ -169,10 +172,13 @@ impl xai_tool_runtime::Tool for ExitPlanModeTool {
             None => {
                 tracing::info!("Exiting plan mode with empty/missing plan file");
 
+                let message = format!(
+                    "Plan mode exit approved. No plan content was found — you can proceed.\n\nPlan file: {}",
+                    plan_file_path
+                );
+
                 Ok(ExitPlanModeOutput::EmptyPlan {
-                    message:
-                        "Plan mode exit approved. No plan content was found — you can proceed."
-                            .to_string(),
+                    message,
                     plan_file_path,
                 })
             }

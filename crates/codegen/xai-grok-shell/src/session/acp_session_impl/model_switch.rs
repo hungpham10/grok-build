@@ -3,7 +3,7 @@ use crate::remote::DEFAULT_CONTEXT_WINDOW;
 use xai_chat_state::conversation_util::replace_or_insert_system_head;
 impl SessionActor {
     pub(super) async fn handle_set_session_model(
-        self: &std::sync::Arc<Self>,
+        &self,
         switch: crate::session::SessionModelSwitch,
     ) -> Result<acp::ModelId, acp::Error> {
         let crate::session::SessionModelSwitch {
@@ -514,5 +514,131 @@ impl SessionActor {
             self.compaction.prefire.finish();
         }
         self.compaction.prefire.clear();
+    }
+
+    /// Apply a plan model (planner or builder) to the session.
+    /// Per §4.1 of the plan: no-op on empty/inherit, validate against models_manager, build full config,
+    /// assemble SessionModelSwitch, and call handle_set_session_model.
+    pub(crate) async fn apply_plan_model(
+        &self,
+        spec: &crate::util::config::PlanModeModel,
+    ) -> Result<(), acp::Error> {
+        // No-op when spec.model is empty or equals current model
+        let current = self.chat_state_handle.get_sampling_config().await;
+        let Some(current) = current else {
+            return Ok(());
+        };
+        if spec.model.is_empty() || spec.model == current.model {
+            return Ok(());
+        }
+
+        // Validate against models_manager
+        let model_info = self.models_manager.models().get(&spec.model).cloned();
+        let Some(model_info) = model_info else {
+            tracing::warn!(
+                session_id = %self.session_info.id.0,
+                model = %spec.model,
+                "apply_plan_model: model not in catalog, skipping switch"
+            );
+            return Ok(());
+        };
+
+        // Check allowed_models gate (user_selectable comes from catalog after allowed_models filtering)
+        if !model_info.user_selectable {
+            tracing::warn!(
+                session_id = %self.session_info.id.0,
+                model = %spec.model,
+                "apply_plan_model: model rejected by allowed_models, skipping switch"
+            );
+            return Ok(());
+        }
+
+        // Check agent_type matches (per F7)
+        if !spec.agent_type.is_empty() {
+            let active_type = self.active_agent_type.lock();
+            if active_type.as_deref() != Some(&spec.agent_type) {
+                tracing::warn!(
+                    session_id = %self.session_info.id.0,
+                    expected_agent_type = %spec.agent_type,
+                    actual_agent_type = %active_type.as_deref().unwrap_or("none"),
+                    "apply_plan_model: agent_type mismatch, skipping switch"
+                );
+                return Ok(());
+            }
+        }
+
+        // Phase 1: skip cross-family switches
+        let current_model_family = self.models_manager.models().get(&current.model)
+            .map(|e| e.info.model_family.clone());
+        if current_model_family != Some(model_info.model_family.clone()) {
+            tracing::warn!(
+                session_id = %self.session_info.id.0,
+                current_family = ?current_model_family,
+                target_family = ?model_info.model_family,
+                "apply_plan_model: cross-family switch skipped in Phase 1"
+            );
+            return Ok(());
+        }
+
+        // Build full config
+        let mut full = self.reconstruct_full_config().await;
+        full.model = spec.model.clone();
+        if let Some(effort) = spec.reasoning_effort {
+            full.reasoning_effort = Some(effort);
+        }
+        // context_window from catalog
+        full.context_window = model_info.context_window.get();
+
+        // Assemble SessionModelSwitch
+        let switch = crate::session::SessionModelSwitch {
+            sampling_config: full,
+            use_concise: model_info.info.use_concise,
+            is_family_switch: false,
+            apply_prompt_override: false,
+            skip_prompt_rewrite: true,
+            auto_compact_threshold_percent: self.compaction.threshold_percent.get(),
+            system_prompt_label: self.agent.borrow().prompt_context().system_prompt_label.clone(),
+            context_window_selection: crate::session::SwitchContextWindow::Preserve,
+            supported_context_windows: model_info.context_windows.clone(),
+        };
+
+        // Apply the switch
+        self.handle_set_session_model(switch).await?;
+
+        // If a turn is in flight, push the sampler config so next sample uses new model (F5)
+        if self.state.lock().await.running_task.is_some() {
+            self.prepare_sampler_for_turn().await;
+        }
+
+        Ok(())
+    }
+
+    /// Remember the pre-plan model for restoration on cancel/abandon.
+    pub(crate) async fn remember_pre_plan_model(&self) {
+        if let Some(current) = self.chat_state_handle.get_sampling_config().await {
+            *self.pre_plan_model.lock() = Some(current.model);
+        }
+    }
+
+    /// Restore the pre-plan model after cancel/abandon.
+    pub(crate) async fn restore_pre_plan_model(&self) -> Result<(), acp::Error> {
+        let pre_model = self.pre_plan_model.lock().take();
+        if let Some(model_id) = pre_model {
+            // Build a spec with just the model ID
+            let spec = crate::util::config::PlanModeModel {
+                model: model_id,
+                agent_type: String::new(),
+                reasoning_effort: None,
+            };
+            // Note: we don't validate here since we're restoring a known-good model
+            let current = self.chat_state_handle.get_sampling_config().await;
+            if let Some(current) = current
+                && current.model == spec.model
+            {
+                return Ok(());
+            }
+            let _ = self.apply_plan_model(&spec).await;
+        }
+        Ok(())
     }
 }

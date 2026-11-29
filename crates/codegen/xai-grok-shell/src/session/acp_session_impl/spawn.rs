@@ -1788,6 +1788,8 @@ pub(crate) async fn spawn_session_actor(
             0,
         );
     }
+    // Resolve plan models
+    let plan_models = effective_config.resolve_plan_models().value;
     drop(config_load);
     let git_scan = spawn_step!("git_scan");
     use crate::session::repo_status_prefix::discover_vcs_root;
@@ -1990,6 +1992,9 @@ pub(crate) async fn spawn_session_actor(
         turn_start_prompt_mode: parking_lot::Mutex::new(restored_prompt_mode),
         turn_prompt_mode: turn_prompt_mode.clone(),
         plan_mode: plan_mode.clone(),
+        plan_models,
+        pre_plan_model: parking_lot::Mutex::new(None),
+        pending_plan_model_switch: std::sync::atomic::AtomicBool::new(false),
         goal_enabled,
         background_workflows_enabled,
         goal_harness_enabled: std::sync::atomic::AtomicBool::new(if background_workflows_enabled {

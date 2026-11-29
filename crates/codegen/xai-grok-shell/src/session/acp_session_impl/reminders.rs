@@ -571,6 +571,17 @@ impl SessionActor {
         self.chat_state_handle
             .push_user_message(wrap_in_reminder_tag(content, tag));
     }
+    /// Push a handoff reminder after plan approval, containing the plan path.
+    pub(super) async fn push_plan_handoff_reminder(&self) {
+        let plan_path = self.plan_mode.lock().plan_file_path().display().to_string();
+        let content = format!(
+            "\
+Plan approved. The approved plan is at {}.
+Read that file and implement it. Follow its decisions; ask if it is missing.",
+            plan_path
+        );
+        self.push_system_reminder_with_tag(&content, self.reminder_wrapper_tag());
+    }
     /// Mark completion IDs as reported in the shared `ReportedTaskCompletions` state.
     /// The per-tool-call `TaskCompletionReminder` then won't (re-)surface them.
     /// Used to dedupe completions the model actually saw (notification-drain / started auto-wake prompts).
