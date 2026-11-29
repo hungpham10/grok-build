@@ -89,10 +89,10 @@ jobs:
           all = [
             # macos-15 is Apple Silicon. protoc is a host tool, so both
             # targets use the arm64 protoc archive.
-            {"runner"=>"macos-15", "target"=>"aarch64-apple-darwin", "protoc"=>"osx-aarch_64"},
-            {"runner"=>"macos-15", "target"=>"x86_64-apple-darwin", "protoc"=>"osx-aarch_64"},
-            {"runner"=>"ubuntu-24.04", "target"=>"x86_64-unknown-linux-gnu", "protoc"=>"linux-x86_64"},
-            {"runner"=>"ubuntu-24.04-arm", "target"=>"aarch64-unknown-linux-gnu", "protoc"=>"linux-aarch_64"},
+            {"runner"=>"macos-15", "target"=>"aarch64-apple-darwin", "protoc"=>"osx-aarch_64", "platform"=>"macos-aarch64"},
+            {"runner"=>"macos-15", "target"=>"x86_64-apple-darwin", "protoc"=>"osx-aarch_64", "platform"=>"macos-x86_64"},
+            {"runner"=>"ubuntu-24.04", "target"=>"x86_64-unknown-linux-gnu", "protoc"=>"linux-x86_64", "platform"=>"linux-x86_64"},
+            {"runner"=>"ubuntu-24.04-arm", "target"=>"aarch64-unknown-linux-gnu", "protoc"=>"linux-aarch_64", "platform"=>"linux-aarch64"},
           ]
 
           targets = ENV.fetch("TARGETS").split(",").map(&:strip).reject(&:empty?)
@@ -208,12 +208,32 @@ jobs:
           cp "$bin" "${stage}/grok"
           chmod +x "${stage}/grok"
           tar -C "$stage" -czf "dist/${target}/grok-${target}.tar.gz" grok
-          (cd "dist/${target}" && shasum -a 256 "grok-${target}.tar.gz" > SHA256SUMS)
+          (cd "dist/${target}" && shasum -a 256 "grok-${target}.tar.gz" > "SHA256SUMS-${target}")
+
+      # install.sh (GROK_RELEASE_REPO) downloads a raw binary named
+      # grok-<version>-<platform>, so publish that alongside the tarball.
+      - name: Package raw binary (for install.sh)
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          src="dist/${TARGET}/grok-${TARGET}.tar.gz"
+          mkdir -p "${RUNNER_TEMP}/raw"
+          tar -C "${RUNNER_TEMP}/raw" -xzf "$src"
+          cp "${RUNNER_TEMP}/raw/grok" "dist/${TARGET}/grok-${VERSION}-${PLATFORM}"
+          gzip -c "dist/${TARGET}/grok-${VERSION}-${PLATFORM}" > "dist/${TARGET}/grok-${VERSION}-${PLATFORM}.gz"
+          (cd "dist/${TARGET}" && shasum -a 256 \
+            "grok-${VERSION}-${PLATFORM}" "grok-${VERSION}-${PLATFORM}.gz" \
+            >> "SHA256SUMS-${TARGET}")
 
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         with:
           name: ${{ matrix.target }}
           path: dist/${{ matrix.target }}/*
+          include-hidden-files: false
 
   publish:
     name: Publish GitHub release
@@ -226,14 +246,35 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v7
         with:
           path: dist
-          merge-multiple: true
 
-      - name: Create checksum manifest
+      - name: Stage release assets
         shell: bash
         run: |
           set -euo pipefail
-          cd dist
-          sha256sum grok-*.tar.gz > SHA256SUMS
+          mkdir -p release
+          # download-artifact keeps one directory per matrix target, so the
+          # per-target SHA256SUMS-* files cannot collide.
+          for dir in dist/*/; do
+            target="$(basename "$dir")"
+            cp "$dir"grok-*.tar.gz release/
+            cp "$dir"grok-*-macos-aarch64 release/ 2>/dev/null || true
+            cp "$dir"grok-*-macos-aarch64.gz release/ 2>/dev/null || true
+            cp "$dir"grok-*-macos-x86_64 release/ 2>/dev/null || true
+            cp "$dir"grok-*-macos-x86_64.gz release/ 2>/dev/null || true
+            cp "$dir"grok-*-linux-x86_64 release/ 2>/dev/null || true
+            cp "$dir"grok-*-linux-x86_64.gz release/ 2>/dev/null || true
+            cp "$dir"grok-*-linux-aarch64 release/ 2>/dev/null || true
+            cp "$dir"grok-*-linux-aarch64.gz release/ 2>/dev/null || true
+            cp "$dir"SHA256SUMS-"$target" release/SHA256SUMS-"$target"
+          done
+
+      - name: Merge checksum manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          cat SHA256SUMS-* > SHA256SUMS
+          rm -f SHA256SUMS-*
 
       - name: Publish release
         uses: softprops/action-gh-release@72f2c25fcb47643c292f7107632f7a47c1df5cd8 # v2.5.0
@@ -243,5 +284,5 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            dist/grok-*.tar.gz
-            dist/SHA256SUMS
+            release/grok-*
+            release/SHA256SUMS

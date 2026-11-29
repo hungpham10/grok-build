@@ -4,11 +4,15 @@
 #
 # Auth: GROK_DEPLOYMENT_KEY (takes precedence) or ~/.grok/auth.json from `grok login`.
 # Env: GROK_CHANNEL (stable|alpha|enterprise, default: stable), GROK_BIN_DIR, GROK_PROXY_URL
+#      GROK_RELEASE_REPO (optional, e.g. hungpham10/grok-build) — install from a GitHub
+#      release instead of x.ai. When set, auto-update is disabled to prevent the
+#      installed binary from being replaced with the upstream release.
 #
 # Usage:
-#   curl -fsSL https://x.ai/cli/install.sh | bash            # latest stable
-#   curl -fsSL https://x.ai/cli/install.sh | bash -s 0.1.42  # specific version
+#   curl -fsSL https://x.ai/cli/install.sh | bash            # latest stable (x.ai)
+#   curl -fsSL https://x.ai/cli/install.sh | bash -s 0.1.42  # specific version (x.ai)
 #   GROK_DEPLOYMENT_KEY=<key> bash <(curl -fsSL https://x.ai/cli/install.sh)
+#   GROK_RELEASE_REPO=hungpham10/grok-build curl -fsSL https://raw.githubusercontent.com/hungpham10/grok-build/main/crates/codegen/xai-grok-pager/scripts/install.sh | bash
 #
 # Windows: run under Git for Windows / MSYS2 Bash (same curl | bash flow); WSL
 # uses the Linux binary.
@@ -197,6 +201,9 @@ if [ "$os" = "macos" ] && [ "$arch" = "x86_64" ]; then
     fi
 fi
 
+# If GROK_RELEASE_REPO is set, install from GitHub Releases instead of x.ai/GCS.
+# The GitHub API resolves the latest tag when no explicit TARGET was passed, and
+# the asset is the raw binary named grok-<version>-<platform> (or .gz / .zst).
 BASE_URL_PRIMARY="https://x.ai/cli"
 BASE_URL_FALLBACK="https://storage.googleapis.com/grok-build-public-artifacts/cli"
 DOWNLOAD_DIR="$HOME/.grok/downloads"
@@ -213,33 +220,73 @@ case "$CHANNEL" in
         ;;
 esac
 
-# Pick a working BASE_URL: try Cloudflare-fronted x.ai first, fall back to
-# direct GCS if it's unreachable. The probe doubles as the channel-pointer
-# fetch when no explicit TARGET was passed, so the happy path costs zero
-# extra HTTP requests.
-if [ -z "$TARGET" ]; then echo "Fetching latest ${CHANNEL} version..." >&2; fi
-probe_result=$(download_file "${BASE_URL_PRIMARY}/${CHANNEL}" 2>/dev/null) || true
-if [ -n "$probe_result" ]; then
-    BASE_URL="$BASE_URL_PRIMARY"
-else
-    echo "Note: ${BASE_URL_PRIMARY} unreachable, falling back to direct GCS." >&2
-    BASE_URL="$BASE_URL_FALLBACK"
-    probe_result=$(download_file "${BASE_URL}/${CHANNEL}" 2>/dev/null) || true
-fi
-
-if [ -n "$TARGET" ]; then
-    version="$TARGET"
-else
-    version=$(printf '%s' "$probe_result" | tr -d '\r' | head -n1 | tr -d '[:space:]')
-    if [ -z "$version" ]; then
-        echo "Error: failed to fetch latest version from ${BASE_URL_PRIMARY}/${CHANNEL} and ${BASE_URL_FALLBACK}/${CHANNEL}" >&2
+if [ -n "${GROK_RELEASE_REPO:-}" ]; then
+    # Validate repo format: owner/name
+    if [[ ! "$GROK_RELEASE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+        echo "Invalid GROK_RELEASE_REPO: '$GROK_RELEASE_REPO' (expected owner/name)" >&2
         exit 1
     fi
-fi
+    echo "Installing from GitHub release: ${GROK_RELEASE_REPO}" >&2
 
-if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._]+)?$ ]]; then
-    echo "Invalid version format: $version (expected X.Y.Z or X.Y.Z-suffix)" >&2
-    exit 1
+    if [ -n "$TARGET" ]; then
+        version="$TARGET"
+    else
+        echo "Fetching latest ${CHANNEL} version from GitHub..." >&2
+        if [ "$CHANNEL" != "stable" ]; then
+            # /releases/latest skips pre-releases, so it only answers for stable.
+            echo "Note: GitHub installs resolve the latest stable release; GROK_CHANNEL=${CHANNEL} affects config only." >&2
+        fi
+        release_url="https://api.github.com/repos/${GROK_RELEASE_REPO}/releases/latest"
+        release_json=$(download_file "$release_url" 2>/dev/null) || true
+        if [ -z "$release_json" ]; then
+            echo "Error: failed to fetch latest release from ${release_url}" >&2
+            exit 1
+        fi
+        tag=$(json_get "$release_json" "tag_name")
+        if [ -z "$tag" ]; then
+            echo "Error: could not parse tag_name from ${release_url}" >&2
+            exit 1
+        fi
+        version="${tag#v}"
+        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._]+)?$ ]]; then
+            echo "Error: invalid version in tag '$tag' (expected vX.Y.Z)" >&2
+            exit 1
+        fi
+    fi
+
+    artifact_base="https://github.com/${GROK_RELEASE_REPO}/releases/download/v${version}/grok-${version}-${platform}"
+    GITHUB_INSTALL=1
+else
+    # Pick a working BASE_URL: try Cloudflare-fronted x.ai first, fall back to
+    # direct GCS if it's unreachable. The probe doubles as the channel-pointer
+    # fetch when no explicit TARGET was passed, so the happy path costs zero
+    # extra HTTP requests.
+    if [ -z "$TARGET" ]; then echo "Fetching latest ${CHANNEL} version..." >&2; fi
+    probe_result=$(download_file "${BASE_URL_PRIMARY}/${CHANNEL}" 2>/dev/null) || true
+    if [ -n "$probe_result" ]; then
+        BASE_URL="$BASE_URL_PRIMARY"
+    else
+        echo "Note: ${BASE_URL_PRIMARY} unreachable, falling back to direct GCS." >&2
+        BASE_URL="$BASE_URL_FALLBACK"
+        probe_result=$(download_file "${BASE_URL}/${CHANNEL}" 2>/dev/null) || true
+    fi
+
+    if [ -n "$TARGET" ]; then
+        version="$TARGET"
+    else
+        version=$(printf '%s' "$probe_result" | tr -d '\r' | head -n1 | tr -d '[:space:]')
+        if [ -z "$version" ]; then
+            echo "Error: failed to fetch latest version from ${BASE_URL_PRIMARY}/${CHANNEL} and ${BASE_URL_FALLBACK}/${CHANNEL}" >&2
+            exit 1
+        fi
+    fi
+
+    if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._]+)?$ ]]; then
+        echo "Invalid version format: $version (expected X.Y.Z or X.Y.Z-suffix)" >&2
+        exit 1
+    fi
+
+    artifact_base="${BASE_URL}/grok-${version}-${platform}"
 fi
 
 if [ -n "$AUTH_SOURCE" ]; then
@@ -249,7 +296,6 @@ else
 fi
 
 binary_path="$DOWNLOAD_DIR/grok-$platform"
-artifact_base="${BASE_URL}/grok-${version}-${platform}"
 
 if [ "$os" = "windows" ]; then
     binary_path="${binary_path}.exe"
@@ -330,7 +376,14 @@ fi
 
 # Persist installer source and channel to config
 CONFIG_FILE="$HOME/.grok/config.toml"
-CLI_BLOCK="installer = \"internal\""
+if [ -n "${GITHUB_INSTALL:-}" ]; then
+    # GROK_RELEASE_REPO was used: disable auto-update to prevent this fork's
+    # binary from being replaced with the upstream release (which uses a
+    # different installer path and different asset names).
+    CLI_BLOCK="auto_update = false"
+else
+    CLI_BLOCK="installer = \"internal\""
+fi
 case "$CHANNEL" in
     alpha) CLI_BLOCK="${CLI_BLOCK}\nchannel = \"alpha\"" ;;
     enterprise) CLI_BLOCK="${CLI_BLOCK}\nchannel = \"enterprise\"" ;;
@@ -342,7 +395,7 @@ elif grep -q '^\[cli\]' "$CONFIG_FILE"; then
     awk -v block="$CLI_BLOCK" '
         /^\[cli\][[:space:]]*(#.*)?$/ { print; printf "%s\n", block; in_cli=1; next }
         /^\[.*\][[:space:]]*(#.*)?$/  { in_cli=0 }
-        in_cli && /^[[:space:]]*(installer|channel)[[:space:]]*=/ { next }
+        in_cli && /^[[:space:]]*(installer|channel|auto_update)[[:space:]]*=/ { next }
         { print }
     ' "$CONFIG_FILE" > "$tmp" && mv "$tmp" "$CONFIG_FILE"
 else
