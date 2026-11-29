@@ -104,7 +104,7 @@ impl xai_tool_runtime::Tool for EnterPlanModeTool {
         use crate::types::tool_metadata::shared_resources;
         let resources = shared_resources(&ctx)?;
 
-        let (seed_target, plan_file_path, tool_hints, fs) = {
+        let (seed_target, plan_file_path, write_plan_file, tool_hints, fs) = {
             let res = resources.lock().await;
 
             // Send notification first.
@@ -114,7 +114,7 @@ impl xai_tool_runtime::Tool for EnterPlanModeTool {
                 });
             }
 
-            let (seed_target, plan_file_path) = resolve_plan_file_path(&res);
+            let (seed_target, plan_file_path, write_plan_file) = resolve_plan_file_path(&res);
 
             // Resolve client-facing tool names via TemplateRenderer.
             // Presence-aware lookups (not template renders): a missing kind
@@ -140,12 +140,19 @@ impl xai_tool_runtime::Tool for EnterPlanModeTool {
 
             let fs = res.get::<FileSystem>().map(|f| Arc::clone(&f.0));
 
-            (seed_target, plan_file_path, hints, fs)
+            (seed_target, plan_file_path, write_plan_file, hints, fs)
         };
 
-        // Seed only with both an FS and an absolute target; never write a relative path or truncate.
-        let plan_file_seed = match (fs.as_ref(), seed_target.as_deref()) {
-            (Some(fs), Some(target)) => probe_or_create_empty_plan_file(fs.as_ref(), target).await,
+        // Seed only with both an FS and an absolute target AND write_plan_file=true; never write a relative path or truncate.
+        let plan_file_seed = match (fs.as_ref(), seed_target.as_deref(), write_plan_file) {
+            (Some(fs), Some(target), true) => probe_or_create_empty_plan_file(fs.as_ref(), target).await,
+            (Some(_fs), Some(_target), false) => {
+                tracing::info!(
+                    %plan_file_path,
+                    "write_plan_file=false; skipping plan file seed (memory mode)"
+                );
+                PlanFileSeedStatus::Empty
+            }
             _ => {
                 tracing::warn!(
                     %plan_file_path,
@@ -166,6 +173,7 @@ impl xai_tool_runtime::Tool for EnterPlanModeTool {
                       and creating an implementation plan."
                 .to_string(),
             plan_file_path,
+            write_plan_file,
             tool_hints,
             plan_file_seed,
         })

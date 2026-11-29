@@ -539,7 +539,7 @@ impl SessionActor {
         trigger: String,
     ) {
         // Extract all needed data before the async block to avoid capturing `self`
-        let session = self.clone();
+        let session = self;
         let trigger = trigger.clone();
         let threshold_percent = session.compaction.threshold_percent.get();
         let flush_config = session.memory.flush_config.clone();

@@ -276,7 +276,7 @@ mod spawn;
 use super::acp_types::*;
 pub use spawn::SessionThread;
 pub(crate) use spawn::*;
-pub use model_switch::*;
+pub(crate) use model_switch::*;
 /// Client-registered hook gates (the `x.ai/hooks/run` reverse request).
 mod hooks;
 pub(crate) struct InputItem {

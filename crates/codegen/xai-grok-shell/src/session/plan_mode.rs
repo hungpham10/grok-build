@@ -6,6 +6,10 @@
 //! The `SessionActor` owns one `PlanModeTracker` (behind a `Mutex`).
 //! It calls the tracker's methods at the appropriate points (`handle_session_mode`, `handle_prompt`, `handle_completion`, `run_compact`).
 use std::path::{Path, PathBuf};
+
+fn default_true() -> bool {
+    true
+}
 /// Lives alongside `session_yolo_mode` and `active_agent_type`: it is session-scoped mutable state, not part of AgentDefinition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PlanModeState {
@@ -47,6 +51,10 @@ pub struct PlanModeTracker {
     pre_plan_model: Option<String>,
     /// Whether a build model switch is queued for the next turn (for `next_turn` timing).
     pending_build_model: bool,
+    /// Whether to write the plan to disk. When false, the plan is kept in memory only.
+    write_plan_file: bool,
+    /// In-memory plan content buffer (used when `write_plan_file` is false).
+    plan_buffer: String,
 }
 /// A buffered mid-turn activation reminder plus the state needed to roll the activation back if it is withdrawn before delivery.
 struct PendingActivation {
@@ -73,6 +81,9 @@ pub struct PlanModeSnapshot {
     /// Whether a build model switch is queued for the next turn (for `next_turn` timing).
     #[serde(default)]
     pub pending_build_model: bool,
+    /// Whether to write the plan to disk.
+    #[serde(default = "default_true")]
+    pub write_plan_file: bool,
 }
 impl PlanModeTracker {
     /// Create a new tracker. `session_dir` is the session's storage
@@ -88,6 +99,8 @@ impl PlanModeTracker {
             plan_file_path: session_dir.join("plan.md"),
             pre_plan_model: None,
             pending_build_model: false,
+            write_plan_file: true,
+            plan_buffer: String::new(),
         }
     }
     /// `session_dir` is used to recompute `plan_file_path`.
@@ -114,6 +127,8 @@ impl PlanModeTracker {
             plan_file_path: session_dir.join("plan.md"),
             pre_plan_model: snapshot.pre_plan_model,
             pending_build_model: snapshot.pending_build_model,
+            write_plan_file: snapshot.write_plan_file,
+            plan_buffer: String::new(),
         }
     }
     /// Mark that the client is waiting on plan approval (`exit_plan_mode` parked).
@@ -133,6 +148,7 @@ impl PlanModeTracker {
             pending_exit_reminder: self.pending_exit_reminder,
             pre_plan_model: self.pre_plan_model.clone(),
             pending_build_model: self.pending_build_model,
+            write_plan_file: self.write_plan_file,
         }
     }
     pub fn state(&self) -> PlanModeState {
@@ -153,6 +169,22 @@ impl PlanModeTracker {
     }
     pub fn plan_file_path(&self) -> &Path {
         &self.plan_file_path
+    }
+    /// Whether to write the plan to disk.
+    pub fn write_plan_file(&self) -> bool {
+        self.write_plan_file
+    }
+    /// Get the in-memory plan buffer (used when `write_plan_file` is false).
+    pub fn plan_buffer(&self) -> &str {
+        &self.plan_buffer
+    }
+    /// Append content to the in-memory plan buffer.
+    pub(crate) fn append_plan_buffer(&mut self, content: &str) {
+        self.plan_buffer.push_str(content);
+    }
+    /// Clear the in-memory plan buffer.
+    pub(crate) fn clear_plan_buffer(&mut self) {
+        self.plan_buffer.clear();
     }
     /// Used to bypass the permission prompt for plan file edits during plan mode.
     pub(crate) fn should_auto_approve_edit(&self, edit_path: &Path) -> bool {

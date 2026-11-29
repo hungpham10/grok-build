@@ -2189,6 +2189,14 @@ impl SessionActor {
         use xai_grok_tools::implementations::grok_build::exit_plan_mode::{
             ExitPlanModeExtRequest, ExitPlanModeExtResponse,
         };
+        
+        // If write_plan_file is false, use the in-memory plan buffer instead of the file content
+        let plan_content = if self.plan_mode.lock().write_plan_file() {
+            plan_content
+        } else {
+            Some(self.plan_mode.lock().plan_buffer().to_string())
+        };
+        
         let ext_req = ExitPlanModeExtRequest {
             session_id: self.session_id_string(),
             tool_call_id: tool_call_id.to_string(),

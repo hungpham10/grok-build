@@ -2168,11 +2168,18 @@ pub(crate) async fn spawn_session_actor(
         }
         {
             let plan_path = session.plan_mode.lock().plan_file_path().to_path_buf();
+            let write_plan_file = session.plan_mode.lock().write_plan_file();
             session
                 .agent
                 .borrow()
                 .tool_bridge()
                 .update_resource(xai_grok_tools::types::resources::PlanFilePath(plan_path))
+                .await;
+            session
+                .agent
+                .borrow()
+                .tool_bridge()
+                .update_resource(xai_grok_tools::types::resources::WritePlanFile(write_plan_file))
                 .await;
         }
         session.inject_deny_read_globs().await;

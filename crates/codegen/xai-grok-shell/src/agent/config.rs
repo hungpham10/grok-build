@@ -247,7 +247,8 @@ impl TraceUploadEndpoints for EndpointsConfig {
 pub use xai_grok_config::AllowlistPin;
 pub use xai_grok_config_types::{
     BoolFlag, ConfigSource, FEATURES, Feature, FeatureConfigLayer, FeatureConfigLayers,
-    FeatureLayerValue, FeatureSources, LazinessDetectorPerModelConfig, Resolved,
+    FeatureLayerValue, FeatureSources, LazinessDetectorPerModelConfig, PlanConfig,
+    PlanModeModel, PlanSwitchTiming, Resolved,
 };
 /// Resolution result for a `/goal` role's model selection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2435,6 +2436,7 @@ pub struct PlanModels {
     pub planner: crate::util::config::PlanModeModel,
     pub builder: crate::util::config::PlanModeModel,
     pub timing: crate::util::config::PlanSwitchTiming,
+    pub write_plan_file: bool,
 }
 
 impl PlanModels {
@@ -2455,6 +2457,7 @@ impl From<crate::util::config::PlanConfig> for PlanModels {
             planner: config.planner_model,
             builder: config.build_model,
             timing: config.switch_on_approve,
+            write_plan_file: config.write_plan_file,
         }
     }
 }
@@ -2475,6 +2478,7 @@ impl Config {
         let mut planner = self.plan.planner_model.clone();
         let mut builder = self.plan.build_model.clone();
         let timing = self.plan.switch_on_approve;
+        let write_plan_file = self.plan.write_plan_file;
 
         // Apply env overrides
         if let Some(model) = planner_env_model {
@@ -2494,6 +2498,7 @@ impl Config {
                     planner,
                     builder,
                     timing,
+                    write_plan_file,
                 },
                 ConfigSource::Config,
             );
@@ -2503,19 +2508,29 @@ impl Config {
         let remote_planner = self.remote_settings.as_ref().and_then(|s| s.plan_planner_model.as_ref()).cloned();
         let remote_builder = self.remote_settings.as_ref().and_then(|s| s.plan_build_model.as_ref()).cloned();
         let remote_timing = self.remote_settings.as_ref().and_then(|s| s.plan_switch_on_approve);
+        let remote_write_plan_file = self.remote_settings.as_ref().and_then(|s| s.plan_write_plan_file);
 
-        if remote_planner.is_some() || remote_builder.is_some() || remote_timing.is_some() {
+        if remote_planner.is_some() || remote_builder.is_some() || remote_timing.is_some() || remote_write_plan_file.is_some() {
             return Resolved::new(
                 PlanModels {
                     planner: remote_planner.unwrap_or_default(),
                     builder: remote_builder.unwrap_or_default(),
                     timing: remote_timing.unwrap_or_default(),
+                    write_plan_file: remote_write_plan_file.unwrap_or(true),
                 },
                 ConfigSource::Remote,
             );
         }
 
-        Resolved::new(PlanModels::default(), ConfigSource::Default)
+        Resolved::new(
+            PlanModels {
+                planner: PlanModeModel::default(),
+                builder: PlanModeModel::default(),
+                timing: PlanSwitchTiming::default(),
+                write_plan_file: true,
+            },
+            ConfigSource::Default,
+        )
     }
 }
 /// Canonical resolver for `mcp.liveness_watchers`. Stacks the full 7-step `BoolFlag` precedence: `requirement > cli > env (GROK_MCP_LIVENESS_WATCHERS) > config > managed > feature_flag > default (true)`.
@@ -4192,27 +4207,7 @@ where
         .unwrap_or_default())
 }
 
-/// `[plan]` section: model split configuration for plan mode.
-/// Fields mirror the remote `plan_*` keys with the prefix dropped.
-/// Per-key precedence: env > config > remote > default.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PlanConfig {
-    #[serde(
-        default,
-        deserialize_with = "de_tolerant_plan_model",
-        skip_serializing_if = "crate::util::config::PlanModeModel::is_empty"
-    )]
-    pub planner_model: crate::util::config::PlanModeModel,
-    #[serde(
-        default,
-        deserialize_with = "de_tolerant_plan_model",
-        skip_serializing_if = "crate::util::config::PlanModeModel::is_empty"
-    )]
-    pub build_model: crate::util::config::PlanModeModel,
-    #[serde(default)]
-    pub switch_on_approve: crate::util::config::PlanSwitchTiming,
-}
+
 
 /// `[goal]` section: the canonical home for `/goal` configuration.
 /// Field names mirror the remote `goal_*` keys with the prefix dropped, so config and remote stay 1:1.
