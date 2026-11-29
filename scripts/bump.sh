@@ -78,17 +78,23 @@ done
 # Perform bump
 # ------------------------------------------------------------
 if [[ "$RC_MODE" == true ]]; then
-    # Strip any existing -rc suffix (shouldn't be present, but be safe)
-    # Then bump only if X.Y.Z actually changes, then append -rc<next_id>
-    # Note: for RC mode, the X.Y.Z bump happens first, then -rcN is appended
-    case "$BUMP_LEVEL" in
-        0) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
-        1) MINOR=$((MINOR + 1)); PATCH=0 ;;
-        2) PATCH=$((PATCH + 1)) ;;
-    esac
-    X_Y_Z="${MAJOR}.${MINOR}.${PATCH}"
-    NEXT_RC_ID=$(git tag -l "v${X_Y_Z}-rc*" | sort -V | next_rc_id "$X_Y_Z")
-    NEW_VERSION="${X_Y_Z}-rc${NEXT_RC_ID}"
+    # Check if current version already has -rc suffix
+    if [[ "$CURRENT_VERSION" == *-rc* ]]; then
+        # Current version is already an RC: strip suffix, keep X.Y.Z same, increment RC id
+        X_Y_Z="${CURRENT_VERSION%%-rc*}"
+        NEXT_RC_ID=$(git tag -l "v${X_Y_Z}-rc*" | sort -V | next_rc_id "$X_Y_Z")
+        NEW_VERSION="${X_Y_Z}-rc${NEXT_RC_ID}"
+    else
+        # Current version is stable: bump X.Y.Z according to level, then start at rc1
+        case "$BUMP_LEVEL" in
+            0) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+            1) MINOR=$((MINOR + 1)); PATCH=0 ;;
+            2) PATCH=$((PATCH + 1)) ;;
+        esac
+        X_Y_Z="${MAJOR}.${MINOR}.${PATCH}"
+        NEXT_RC_ID=$(git tag -l "v${X_Y_Z}-rc*" | sort -V | next_rc_id "$X_Y_Z")
+        NEW_VERSION="${X_Y_Z}-rc${NEXT_RC_ID}"
+    fi
 else
     # Normal stable bump
     case "$BUMP_LEVEL" in
