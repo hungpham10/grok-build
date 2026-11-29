@@ -2169,6 +2169,11 @@ pub(crate) async fn spawn_session_actor(
         {
             let plan_path = session.plan_mode.lock().plan_file_path().to_path_buf();
             let write_plan_file = session.plan_mode.lock().write_plan_file();
+            let plan_content = if !write_plan_file {
+                Some(session.plan_mode.lock().plan_buffer().to_string())
+            } else {
+                None
+            };
             session
                 .agent
                 .borrow()
@@ -2179,8 +2184,18 @@ pub(crate) async fn spawn_session_actor(
                 .agent
                 .borrow()
                 .tool_bridge()
-                .update_resource(xai_grok_tools::types::resources::WritePlanFile(write_plan_file))
+                .update_resource(xai_grok_tools::types::resources::WritePlanFile(
+                    write_plan_file,
+                ))
                 .await;
+            if let Some(content) = plan_content {
+                session
+                    .agent
+                    .borrow()
+                    .tool_bridge()
+                    .update_resource(xai_grok_tools::types::resources::PlanContent(content))
+                    .await;
+            }
         }
         session.inject_deny_read_globs().await;
         if session.permissions.is_auto_mode() {

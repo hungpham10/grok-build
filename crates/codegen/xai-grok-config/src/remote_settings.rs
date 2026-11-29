@@ -12,8 +12,8 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlanModeModel {
-    pub model: String,          // "" = inherit
-    pub agent_type: String,     // "" = the session harness
+    pub model: String,      // "" = inherit
+    pub agent_type: String, // "" = the session harness
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
 }

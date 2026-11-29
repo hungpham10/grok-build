@@ -363,6 +363,10 @@ pub struct PlanFilePath(pub PathBuf);
 /// When false, plan-mode tools keep the plan in memory only.
 #[derive(Debug, Clone)]
 pub struct WritePlanFile(pub bool);
+/// In-memory plan content for memory-mode (`write_plan_file == false`).
+/// Set by the session when the plan file is written during active plan mode.
+#[derive(Debug, Clone)]
+pub struct PlanContent(pub String);
 /// Default plan-file path (relative to the workspace root) used when no
 /// explicit [`PlanFilePath`] is set. Shared by the plan-mode tools.
 pub const PLAN_FILE_RELATIVE_PATH: &str = ".grok/plan.md";

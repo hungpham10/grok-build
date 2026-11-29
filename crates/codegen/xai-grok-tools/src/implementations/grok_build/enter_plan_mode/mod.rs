@@ -145,7 +145,9 @@ impl xai_tool_runtime::Tool for EnterPlanModeTool {
 
         // Seed only with both an FS and an absolute target AND write_plan_file=true; never write a relative path or truncate.
         let plan_file_seed = match (fs.as_ref(), seed_target.as_deref(), write_plan_file) {
-            (Some(fs), Some(target), true) => probe_or_create_empty_plan_file(fs.as_ref(), target).await,
+            (Some(fs), Some(target), true) => {
+                probe_or_create_empty_plan_file(fs.as_ref(), target).await
+            }
             (Some(_fs), Some(_target), false) => {
                 tracing::info!(
                     %plan_file_path,
@@ -254,6 +256,7 @@ mod tests {
             } => ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
                 message: message.clone(),
                 plan_file_path: plan_file_path.clone(),
+                write_plan_file: true,
                 tool_hints: tool_hints.clone(),
                 plan_file_seed: PlanFileSeedStatus::Empty,
             })

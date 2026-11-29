@@ -3,9 +3,9 @@
 //! These methods form a second `impl SessionActor` block that lives alongside the primary one in `acp_session.rs`.
 use super::SessionActor;
 use super::is_project_instructions;
+use super::memory_dream::MemoryFlushSnapshot;
 use crate::extensions::notification::MODEL_FAMILY_SWITCH_COMPACT_BANNER;
 use crate::remote::DEFAULT_CONTEXT_WINDOW;
-use super::memory_dream::MemoryFlushSnapshot;
 use crate::session::compaction_config::{
     AsyncCompactionCache, SUPPRESS_AUTH, SUPPRESS_NONE, SUPPRESS_STICKY, SUPPRESS_TURN,
     SUPPRESS_UNTIL_SUCCESS,
@@ -543,9 +543,20 @@ impl SessionActor {
         let trigger = trigger.clone();
         let threshold_percent = session.compaction.threshold_percent.get();
         let flush_config = session.memory.flush_config.clone();
-        let last_flush = session.memory.last_flush_compaction.load(std::sync::atomic::Ordering::Relaxed);
-        let compaction_count = session.compaction.count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let flush_enabled = session.agent.borrow().compaction_policy().memory_flush_enabled;
+        let last_flush = session
+            .memory
+            .last_flush_compaction
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let compaction_count = session
+            .compaction
+            .count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        let flush_enabled = session
+            .agent
+            .borrow()
+            .compaction_policy()
+            .memory_flush_enabled;
         if !flush_enabled {
             return;
         }
@@ -562,7 +573,10 @@ impl SessionActor {
         }
         let snapshot = session.snapshot_memory_flush_state().await;
         let _ = session.run_memory_flush(&trigger, Some(snapshot)).await;
-        session.memory.last_flush_compaction.store(compaction_count, std::sync::atomic::Ordering::Relaxed);
+        session
+            .memory
+            .last_flush_compaction
+            .store(compaction_count, std::sync::atomic::Ordering::Relaxed);
     }
     /// Tag the current `session.compact` span with `mode` (and `detail`, for `segments`), the A/B variant key for grouping outcomes in telemetry.
     fn record_compaction_variant(&self) {

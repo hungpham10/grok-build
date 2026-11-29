@@ -247,8 +247,8 @@ impl TraceUploadEndpoints for EndpointsConfig {
 pub use xai_grok_config::AllowlistPin;
 pub use xai_grok_config_types::{
     BoolFlag, ConfigSource, FEATURES, Feature, FeatureConfigLayer, FeatureConfigLayers,
-    FeatureLayerValue, FeatureSources, LazinessDetectorPerModelConfig, PlanConfig,
-    PlanModeModel, PlanSwitchTiming, Resolved,
+    FeatureLayerValue, FeatureSources, LazinessDetectorPerModelConfig, PlanConfig, PlanModeModel,
+    PlanSwitchTiming, Resolved,
 };
 /// Resolution result for a `/goal` role's model selection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2467,13 +2467,20 @@ impl Config {
     /// Mirrors `resolve_single_role_model` but for the two models and timing.
     pub(crate) fn resolve_plan_models(&self) -> Resolved<PlanModels> {
         // Check env kill switch first
-        if std::env::var("GROK_PLAN_MODEL_SPLIT").map(|v| v == "0").unwrap_or(false) {
+        if std::env::var("GROK_PLAN_MODEL_SPLIT")
+            .map(|v| v == "0")
+            .unwrap_or(false)
+        {
             return Resolved::new(PlanModels::default(), ConfigSource::Config);
         }
 
         // Env overrides per model
-        let planner_env_model = std::env::var("GROK_PLAN_PLANNER_MODEL").ok().filter(|s| !s.is_empty());
-        let builder_env_model = std::env::var("GROK_PLAN_BUILD_MODEL").ok().filter(|s| !s.is_empty());
+        let planner_env_model = std::env::var("GROK_PLAN_PLANNER_MODEL")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let builder_env_model = std::env::var("GROK_PLAN_BUILD_MODEL")
+            .ok()
+            .filter(|s| !s.is_empty());
 
         let mut planner = self.plan.planner_model.clone();
         let mut builder = self.plan.build_model.clone();
@@ -2489,8 +2496,12 @@ impl Config {
         }
 
         // Check if config has explicit values (non-empty)
-        let config_has_planner = !planner.model.is_empty() || !planner.agent_type.is_empty() || planner.reasoning_effort.is_some();
-        let config_has_builder = !builder.model.is_empty() || !builder.agent_type.is_empty() || builder.reasoning_effort.is_some();
+        let config_has_planner = !planner.model.is_empty()
+            || !planner.agent_type.is_empty()
+            || planner.reasoning_effort.is_some();
+        let config_has_builder = !builder.model.is_empty()
+            || !builder.agent_type.is_empty()
+            || builder.reasoning_effort.is_some();
 
         if config_has_planner || config_has_builder {
             return Resolved::new(
@@ -2505,12 +2516,30 @@ impl Config {
         }
 
         // Fall back to remote settings
-        let remote_planner = self.remote_settings.as_ref().and_then(|s| s.plan_planner_model.as_ref()).cloned();
-        let remote_builder = self.remote_settings.as_ref().and_then(|s| s.plan_build_model.as_ref()).cloned();
-        let remote_timing = self.remote_settings.as_ref().and_then(|s| s.plan_switch_on_approve);
-        let remote_write_plan_file = self.remote_settings.as_ref().and_then(|s| s.plan_write_plan_file);
+        let remote_planner = self
+            .remote_settings
+            .as_ref()
+            .and_then(|s| s.plan_planner_model.as_ref())
+            .cloned();
+        let remote_builder = self
+            .remote_settings
+            .as_ref()
+            .and_then(|s| s.plan_build_model.as_ref())
+            .cloned();
+        let remote_timing = self
+            .remote_settings
+            .as_ref()
+            .and_then(|s| s.plan_switch_on_approve);
+        let remote_write_plan_file = self
+            .remote_settings
+            .as_ref()
+            .and_then(|s| s.plan_write_plan_file);
 
-        if remote_planner.is_some() || remote_builder.is_some() || remote_timing.is_some() || remote_write_plan_file.is_some() {
+        if remote_planner.is_some()
+            || remote_builder.is_some()
+            || remote_timing.is_some()
+            || remote_write_plan_file.is_some()
+        {
             return Resolved::new(
                 PlanModels {
                     planner: remote_planner.unwrap_or_default(),
@@ -4206,8 +4235,6 @@ where
         })
         .unwrap_or_default())
 }
-
-
 
 /// `[goal]` section: the canonical home for `/goal` configuration.
 /// Field names mirror the remote `goal_*` keys with the prefix dropped, so config and remote stay 1:1.

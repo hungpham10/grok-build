@@ -39,6 +39,6 @@ pub use xai_grok_config::load_effective_config_disk_only;
 pub use xai_grok_config_types::{
     CampaignOverride, ConsentGate, ContextualHintsRemote, DisplayRefreshSettings,
     DoomLoopRecoverySettings, GoalRoleModel, LongReasoningReminderSettings, PlanConfig,
-    PlanModeModel, PlanSwitchTiming, RemoteSettings,
-    WorktreeAutoGcSettings, WorktreeKindMaxAge, deserialize_tolerant,
+    PlanModeModel, PlanSwitchTiming, RemoteSettings, WorktreeAutoGcSettings, WorktreeKindMaxAge,
+    deserialize_tolerant,
 };

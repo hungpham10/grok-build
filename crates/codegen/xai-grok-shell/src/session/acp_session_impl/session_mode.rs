@@ -1,6 +1,6 @@
 //! Session/plan-mode concern for `SessionActor` (`handle_session_mode`, plan-mode reminders and persistence, active-template detection).
-use super::*;
 use super::model_switch::*;
+use super::*;
 pub(super) fn prompt_mode_from_session_mode_id(session_mode_id: &acp::SessionModeId) -> PromptMode {
     use xai_grok_tools::types::SessionMode;
     match SessionMode::from_id(session_mode_id.0.as_ref()) {
@@ -224,7 +224,8 @@ impl SessionActor {
             if let Some(spec) = self.plan_models.planner().cloned() {
                 if self.state.lock().await.running_task.is_some() {
                     // Turn in flight - will be applied at next turn boundary
-                    self.pending_plan_model_switch.store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.pending_plan_model_switch
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
                 } else {
                     let _ = self.apply_plan_model(&spec).await;
                     self.remember_pre_plan_model().await;

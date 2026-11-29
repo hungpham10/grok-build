@@ -27,6 +27,10 @@ codebase read-only, designs an approach, and presents a plan you approve
 When the plan is ready: `a` approves, `c` comments on a specific line,
 `s` requests changes — Grok iterates until you're happy, then implements.
 
+- Planning and building can run on different models: set `[plan]
+  planner_model` and `[plan] build_model` and the switch happens when you
+  approve.
+
 A good habit: plan mode for "how should we even do this?", normal mode for
 "just do it".
 

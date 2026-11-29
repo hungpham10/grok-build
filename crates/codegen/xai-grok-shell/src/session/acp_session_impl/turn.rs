@@ -529,7 +529,10 @@ impl SessionActor {
             .record_turn_start(chrono::Utc::now().timestamp_millis());
         self.apply_supported_context_window_selection().await;
         // Drain any pending plan model switch (for next_turn timing)
-        if self.pending_plan_model_switch.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        if self
+            .pending_plan_model_switch
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
             if let Some(spec) = self.plan_models.planner().cloned() {
                 let _ = self.apply_plan_model(&spec).await;
                 self.remember_pre_plan_model().await;

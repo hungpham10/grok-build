@@ -905,12 +905,14 @@ impl ToolOutput {
                              ## Plan:\n{plan_content}"
                         )
                     } else {
-                        format!(
-                            "{message}\n\n## Plan:\n{plan_content}"
-                        )
+                        format!("{message}\n\n## Plan:\n{plan_content}")
                     }
                 }
-                ExitPlanModeOutput::EmptyPlan { message, write_plan_file: _, .. } => message.clone(),
+                ExitPlanModeOutput::EmptyPlan {
+                    message,
+                    write_plan_file: _,
+                    ..
+                } => message.clone(),
             },
             ToolOutput::AskUserQuestion(
                 AskUserQuestionOutput::QuestionsSent { message, .. }
@@ -2474,12 +2476,14 @@ mod tests {
         let output = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
             message: "Entered plan mode.".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints::default(),
             plan_file_seed: PlanFileSeedStatus::NonEmpty,
         });
         let empty = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
             message: "Entered plan mode.".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints::default(),
             plan_file_seed: PlanFileSeedStatus::Empty,
         })
@@ -2493,12 +2497,14 @@ mod tests {
         let output = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
             message: "Entered plan mode.".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints::default(),
             plan_file_seed: PlanFileSeedStatus::Missing(PlanFileSeedFailure::NotCreated),
         });
         let empty = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
             message: "Entered plan mode.".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints::default(),
             plan_file_seed: PlanFileSeedStatus::Empty,
         })
@@ -2520,6 +2526,7 @@ mod tests {
         let empty = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
             message: "Entered plan mode.".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints::default(),
             plan_file_seed: PlanFileSeedStatus::Empty,
         })
@@ -2543,6 +2550,7 @@ mod tests {
             let prompt = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
                 message: "entered-msg-token".into(),
                 plan_file_path: "/tmp/plan.md".into(),
+                write_plan_file: true,
                 tool_hints: EnterPlanModeToolHints::default(),
                 plan_file_seed: PlanFileSeedStatus::Missing(reason),
             })
@@ -2567,6 +2575,7 @@ mod tests {
         let output = EnterPlanModeOutput::Entered {
             message: "m".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints::default(),
             plan_file_seed: PlanFileSeedStatus::Missing(PlanFileSeedFailure::NotAFile),
         };

@@ -26,7 +26,9 @@ pub use types::{ExitPlanModeExtRequest, ExitPlanModeExtResponse};
 use crate::notification::types::PlanModeExited;
 use crate::types::output::ExitPlanModeOutput;
 use crate::types::requirements::{Expr, ToolRequirement};
-use crate::types::resources::{FileSystem, NotificationHandle, require_plan_file_path};
+use crate::types::resources::{
+    FileSystem, NotificationHandle, PlanContent, require_plan_file_path,
+};
 use crate::types::tool::{ToolKind, ToolNamespace};
 
 /// Input for the `ExitPlanMode` tool. Empty object — the plan is read from the plan file on disk,
@@ -113,7 +115,8 @@ impl xai_tool_runtime::Tool for ExitPlanModeTool {
         let (plan_file_path, plan_content, write_plan_file) = {
             let res = resources.lock().await;
 
-            let (plan_path, plan_file_path_display, write_plan_file) = require_plan_file_path(&res)?;
+            let (plan_path, plan_file_path_display, write_plan_file) =
+                require_plan_file_path(&res)?;
 
             // Read the plan content: from disk if file mode, from memory buffer if memory mode
             let content = if write_plan_file {
@@ -121,7 +124,11 @@ impl xai_tool_runtime::Tool for ExitPlanModeTool {
                     match fs.0.read_file(&plan_path).await {
                         Ok(bytes) => {
                             let text = String::from_utf8_lossy(&bytes).into_owned();
-                            if text.trim().is_empty() { None } else { Some(text) }
+                            if text.trim().is_empty() {
+                                None
+                            } else {
+                                Some(text)
+                            }
                         }
                         Err(_) => None,
                     }
@@ -132,10 +139,8 @@ impl xai_tool_runtime::Tool for ExitPlanModeTool {
                     }
                 }
             } else {
-                // Memory mode: use the in-memory plan buffer from PlanModeTracker
-                // The buffer is stored in the PlanModeTracker and we need to access it
-                // For now, we'll use the plan_content from the ext_req (passed by the client)
-                None
+                // Memory mode: use the PlanContent resource
+                res.get::<PlanContent>().map(|c| c.0.clone())
             };
 
             (plan_file_path_display, content, write_plan_file)

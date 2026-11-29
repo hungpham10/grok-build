@@ -117,6 +117,13 @@ impl PlanModeTracker {
             }
             _ => {}
         }
+        let plan_path = session_dir.join("plan.md");
+        let write_plan_file = snapshot.write_plan_file;
+        let plan_buffer = if write_plan_file {
+            std::fs::read_to_string(&plan_path).unwrap_or_default()
+        } else {
+            String::new()
+        };
         Self {
             state: snapshot.state,
             was_previously_active: snapshot.was_previously_active,
@@ -124,11 +131,11 @@ impl PlanModeTracker {
             pending_exit_reminder: snapshot.pending_exit_reminder,
             awaiting_plan_approval: snapshot.awaiting_plan_approval,
             pending_activation: None,
-            plan_file_path: session_dir.join("plan.md"),
+            plan_file_path: plan_path,
             pre_plan_model: snapshot.pre_plan_model,
             pending_build_model: snapshot.pending_build_model,
-            write_plan_file: snapshot.write_plan_file,
-            plan_buffer: String::new(),
+            write_plan_file,
+            plan_buffer,
         }
     }
     /// Mark that the client is waiting on plan approval (`exit_plan_mode` parked).
@@ -178,8 +185,9 @@ impl PlanModeTracker {
     pub fn plan_buffer(&self) -> &str {
         &self.plan_buffer
     }
-    /// Append content to the in-memory plan buffer.
-    pub(crate) fn append_plan_buffer(&mut self, content: &str) {
+    /// Replace the in-memory plan buffer (used when `write_plan_file` is false).
+    pub(crate) fn replace_plan_buffer(&mut self, content: &str) {
+        self.plan_buffer.clear();
         self.plan_buffer.push_str(content);
     }
     /// Clear the in-memory plan buffer.

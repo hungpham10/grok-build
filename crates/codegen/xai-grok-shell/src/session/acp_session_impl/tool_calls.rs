@@ -2189,14 +2189,14 @@ impl SessionActor {
         use xai_grok_tools::implementations::grok_build::exit_plan_mode::{
             ExitPlanModeExtRequest, ExitPlanModeExtResponse,
         };
-        
+
         // If write_plan_file is false, use the in-memory plan buffer instead of the file content
         let plan_content = if self.plan_mode.lock().write_plan_file() {
             plan_content
         } else {
             Some(self.plan_mode.lock().plan_buffer().to_string())
         };
-        
+
         let ext_req = ExitPlanModeExtRequest {
             session_id: self.session_id_string(),
             tool_call_id: tool_call_id.to_string(),
@@ -3028,6 +3028,28 @@ impl SessionActor {
             ) | ToolsToolOutput::Bash(_)
         ) {
             self.maybe_notify_git_branch().await;
+        }
+
+        // Mirror plan-file writes into the in-memory buffer when write_plan_file == false
+        if matches!(
+            &result.output,
+            ToolsToolOutput::SearchReplace(
+                xai_grok_tools::types::output::SearchReplaceOutput::EditsApplied(_)
+            )
+        ) {
+            let tracker = self.plan_mode.lock();
+            let write_plan_file = tracker.write_plan_file();
+            let plan_file_path = tracker.plan_file_path().to_path_buf();
+            let plan_path = plan_file_path.clone();
+            if !tracker.write_plan_file() && tracker.should_auto_approve_edit(&plan_path.as_path())
+            {
+                let plan_path = plan_path.clone();
+                drop(tracker);
+                if let Ok(content) = tokio::fs::read_to_string(&plan_path).await {
+                    let mut tracker = self.plan_mode.lock();
+                    tracker.replace_plan_buffer(&content);
+                }
+            }
         }
         if let xai_grok_tools::types::output::ToolOutput::Bash(ref b) = result.output
             && b.was_bare_echo

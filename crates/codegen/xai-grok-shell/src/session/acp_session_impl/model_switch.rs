@@ -568,7 +568,10 @@ impl SessionActor {
         }
 
         // Phase 1: skip cross-family switches
-        let current_model_family = self.models_manager.models().get(&current.model)
+        let current_model_family = self
+            .models_manager
+            .models()
+            .get(&current.model)
             .map(|e| e.info.model_family.clone());
         if current_model_family != Some(model_info.model_family.clone()) {
             tracing::warn!(
@@ -597,7 +600,12 @@ impl SessionActor {
             apply_prompt_override: false,
             skip_prompt_rewrite: true,
             auto_compact_threshold_percent: self.compaction.threshold_percent.get(),
-            system_prompt_label: self.agent.borrow().prompt_context().system_prompt_label.clone(),
+            system_prompt_label: self
+                .agent
+                .borrow()
+                .prompt_context()
+                .system_prompt_label
+                .clone(),
             context_window_selection: crate::session::SwitchContextWindow::Preserve,
             supported_context_windows: model_info.context_windows.clone(),
         };

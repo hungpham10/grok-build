@@ -274,9 +274,9 @@ use run_loop::*;
 #[path = "acp_session_impl/spawn.rs"]
 mod spawn;
 use super::acp_types::*;
+pub(crate) use model_switch::*;
 pub use spawn::SessionThread;
 pub(crate) use spawn::*;
-pub(crate) use model_switch::*;
 /// Client-registered hook gates (the `x.ai/hooks/run` reverse request).
 mod hooks;
 pub(crate) struct InputItem {
