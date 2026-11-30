@@ -213,9 +213,9 @@ mkdir -p "$DOWNLOAD_DIR" "$BIN_DIR"
 platform="${os}-${arch}"
 CHANNEL="${GROK_CHANNEL:-stable}"
 case "$CHANNEL" in
-    stable|alpha|enterprise) ;;
+    stable|alpha|enterprise|rc) ;;
     *)
-        echo "Invalid GROK_CHANNEL: '${CHANNEL}' (expected stable, alpha, or enterprise)" >&2
+        echo "Invalid GROK_CHANNEL: '${CHANNEL}' (expected stable, alpha, enterprise, or rc)" >&2
         exit 1
         ;;
 esac
