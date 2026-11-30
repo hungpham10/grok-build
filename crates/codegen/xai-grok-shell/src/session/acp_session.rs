@@ -1737,6 +1737,10 @@ mod plan_mode_edit_gate_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/plan_mode_midturn_tests.rs"]
 mod plan_mode_midturn_tests;
+/// Plan-model split: catalog resolution, target transport, and the `ModelChanged` broadcast.
+#[cfg(test)]
+#[path = "acp_session_tests/plan_model_switch_tests.rs"]
+mod plan_model_switch_tests;
 #[cfg(test)]
 #[path = "acp_session_tests/pre_tool_use_decision_tests.rs"]
 mod pre_tool_use_decision_tests;
