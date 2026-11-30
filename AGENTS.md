@@ -10,27 +10,30 @@ This document describes the standard workflow for agents working on this reposit
 
 | Item | Required Value |
 |------|----------------|
-| Git tag | `vX.Y.Z`, no suffix — release.yml validates `^v[0-9]+\.[0-9]+\.[0-9]+$` |
-| `xai-grok-pager-bin/Cargo.toml` version | Must equal the tag without `v` (currently 1.0.45) |
+| Git tag | `vX.Y.Z` or `vX.Y.Z-rcN` — `release.yml` accepts both |
+| `[workspace.package].version` in root `Cargo.toml` | Must equal the tag without `v` (currently 1.0.51-rc2) |
+| `Cargo.lock` | Must be committed in the same change; `--locked` builds fail otherwise |
 | Asset names | `grok-<version>-<platform>` and `.gz`, plus `grok-<target>.tar.gz` |
 | Platforms | macos-aarch64, macos-x86_64, linux-x86_64, linux-aarch64 |
 
-**Important:** A suffix such as `v1.0.46-rc1` is rejected by `release.yml`, and `install.sh` resolves `releases/latest`, which skips prereleases. Use a plain stable tag.
+**Important:** A version bump must commit `Cargo.toml` **and** `Cargo.lock` together. Use `scripts/bump.sh`, which does both, or `cargo metadata --format-version 1` after editing the version.
 
 ### Cutting a Release
 
 ```bash
-# 1. Bump crates/codegen/xai-grok-pager-bin/Cargo.toml to new version (e.g., 1.0.46)
-# 2. Commit
-git commit -am "release: 1.0.46"
-# 3. Tag and push
-git tag -a v1.0.46 -m "Release 1.0.46"
-git push origin HEAD v1.0.46
+# Stable release: bumps 1.0.51-rc2 -> 1.0.52, refreshes Cargo.lock, commits, tags, pushes
+scripts/bump.sh patch --push
+
+# Release candidate: 1.0.51-rc2 -> 1.0.51-rc3 (same X.Y.Z, next RC id)
+scripts/bump.sh patch --rc --push
+
+# Preview the computed version without touching anything
+scripts/bump.sh patch --rc --dry-run
 ```
 
 ### Testing a Release Candidate (optional)
 
-For pre-release testing, use a separate test repo or fork. The workflow rejects prerelease suffixes, so RC testing must use a plain version in a test repository.
+`release.yml` builds and publishes RC tags as GitHub prereleases. Note that `install.sh` resolves `releases/latest`, which skips prereleases, so RC binaries must be installed with an explicit version or a `GROK_RELEASE_REPO` pointing at a test repo.
 
 ### Installer Verification
 
@@ -87,21 +90,19 @@ Before submitting a PR:
 ### 8. Tag Release
 ```bash
 # After merge to main
-# 1. Bump version in crates/codegen/xai-grok-pager-bin/Cargo.toml
-# 2. Commit
-git commit -am "release: X.Y.Z"
-# 3. Tag and push
-git tag -a vX.Y.Z -m "Release X.Y.Z"
-git push origin HEAD vX.Y.Z
+scripts/bump.sh patch --push          # stable
+scripts/bump.sh patch --rc --push     # RC on the same X.Y.Z
 ```
-The release workflow will build all 4 platforms, create artifacts, and publish the GitHub release.
+`scripts/bump.sh` updates `[workspace.package].version`, refreshes and verifies `Cargo.lock`, then commits, tags, and pushes atomically.
+The release workflow will build all 4 platforms, create artifacts, and publish the GitHub release (prerelease for RC tags).
 
 ---
 
 ## Key Files to Remember
 
-- `crates/codegen/xai-grok-pager-bin/Cargo.toml` — version source of truth
-- `.github/workflows/release.yml` — release automation
+- `Cargo.toml` (`[workspace.package].version`) — version source of truth; `Cargo.lock` must move with it
+- `scripts/bump.sh` — bump + lock refresh + commit/tag/push
+- `.github/workflows/release.yml` — release automation (prepare job verifies the lock)
 - `crates/codegen/xai-grok-pager/scripts/install.sh` — installer script
 - `AGENTS.md` — this file
 
@@ -113,4 +114,4 @@ The release workflow will build all 4 platforms, create artifacts, and publish t
 - Asset naming: `grok-<version>-<platform>` and `.gz` for install.sh; `grok-<target>.tar.gz` for release assets.
 - Four platforms built in matrix: macOS arm64/x64, Linux x64/arm64.
 - `SCCACHE` is used on Linux runners for faster builds.
-- Tag validation happens in the `prepare` job: tag must match `^v[0-9]+\.[0-9]+\.[0-9]+$` and version must match `Cargo.toml`.
+- Tag validation happens in the `prepare` job: tag must match `^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$` and version must match `Cargo.toml`. The same job runs `cargo metadata --locked` so a stale `Cargo.lock` fails in ~30s instead of after the build matrix.

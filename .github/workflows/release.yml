@@ -56,6 +56,20 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          toolchain: 1.94.0
+
+      - name: Verify Cargo.lock is committed and current
+        shell: bash
+        run: |
+          set -euo pipefail
+          # `--locked` builds below fail if Cargo.toml was bumped without a
+          # matching Cargo.lock refresh; catch that here in ~30s instead of
+          # after four multi-hour cross builds.
+          cargo metadata --locked --format-version 1 > /dev/null
+          git diff --exit-code -- Cargo.lock
+
       - name: Resolve and validate version
         id: version
         shell: bash
