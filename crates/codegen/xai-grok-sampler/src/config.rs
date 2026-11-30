@@ -122,6 +122,12 @@ pub struct SamplerConfig {
     /// Per-request header injector (e.g. OTel traceparent). Called in `post()`.
     #[serde(skip)]
     pub header_injector: Option<SharedHeaderInjector>,
+
+    /// The model belongs to a non-xAI platform, so its credential rotates on a
+    /// platform-owned schedule. Session-local fields (the bearer resolver) must be
+    /// inherited for these models even though the URL is not an xAI one.
+    #[serde(skip)]
+    pub platform_auth: bool,
 }
 
 impl Default for SamplerConfig {
@@ -164,6 +170,7 @@ impl Default for SamplerConfig {
             compaction_at_tokens: None,
             doom_loop_recovery: None,
             header_injector: None,
+            platform_auth: false,
         }
     }
 }

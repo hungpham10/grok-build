@@ -12,6 +12,7 @@ mod tests;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration as StdDuration;
 
 use fs2::FileExt;
@@ -340,9 +341,18 @@ fn blocking_acquire(lock_path: &Path) -> io::Result<File> {
     }
 }
 
+/// Lock file that guards `auth_json_path`: `<stem>.json.lock` beside it.
+///
+/// `auth.json` maps to the historical `auth.json.lock`; a per-platform store
+/// such as `credentials/chatgpt.json` gets its own `chatgpt.json.lock` so two
+/// platforms never serialize against each other.
+pub fn lock_path_for(auth_json_path: &Path) -> PathBuf {
+    auth_json_path.with_extension("json.lock")
+}
+
 /// Takes the flock iff it is free right now; never waits.
 pub fn try_lock_auth_file_nonblocking(auth_json_path: &Path) -> Option<AuthFileLock> {
-    let lock_path = auth_json_path.with_file_name(LOCK_FILE_NAME);
+    let lock_path = lock_path_for(auth_json_path);
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -422,7 +432,7 @@ pub async fn try_lock_auth_file_async(
     timeout: StdDuration,
     heartbeat: Heartbeat,
 ) -> LockAcquire {
-    let lock_path = auth_json_path.with_file_name(LOCK_FILE_NAME);
+    let lock_path = lock_path_for(auth_json_path);
 
     unified_log::debug(
         &format!(
@@ -560,7 +570,7 @@ fn salvage_at_deadline(
 pub fn read_holder_at(auth_json_path: &Path) -> Option<LockHolder> {
     OpenOptions::new()
         .read(true)
-        .open(auth_json_path.with_file_name(LOCK_FILE_NAME))
+        .open(lock_path_for(auth_json_path))
         .ok()
         .map(|mut file| read_holder(&mut file))
 }

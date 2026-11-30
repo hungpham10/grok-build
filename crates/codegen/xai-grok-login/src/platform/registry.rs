@@ -3,13 +3,15 @@
 //! One line per platform. Everything else in the codebase iterates this list.
 
 use super::Platform;
+use super::chatgpt::ChatGptPlatform;
 use super::grok::GrokPlatform;
 
 static GROK_PLATFORM: GrokPlatform = GrokPlatform;
+static CHATGPT_PLATFORM: ChatGptPlatform = ChatGptPlatform;
 
 /// Every platform compiled into this build, in display order.
 pub fn builtin_platforms() -> &'static [&'static dyn Platform] {
-    static PLATFORMS: [&dyn Platform; 1] = [&GROK_PLATFORM];
+    static PLATFORMS: [&dyn Platform; 2] = [&GROK_PLATFORM, &CHATGPT_PLATFORM];
     &PLATFORMS
 }
 
@@ -28,9 +30,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_lists_grok() {
+    fn registry_lists_every_builtin_platform() {
+        for id in ids() {
+            let platform = get(id).expect("every listed id resolves");
+            assert_eq!(
+                platform.id(),
+                id,
+                "registry id must match the platform's own id"
+            );
+        }
         assert!(ids().contains(&"grok"));
-        assert!(get("grok").is_some());
+        assert!(ids().contains(&"chatgpt"));
         assert!(get("nope").is_none());
     }
 }
