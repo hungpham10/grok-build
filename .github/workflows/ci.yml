@@ -69,6 +69,9 @@ jobs:
         with:
           tool: cargo-llvm-cov
 
+      - name: Run shell contract tests
+        run: bash scripts/tests/test_release_lib.sh
+
       - name: cargo fmt --check
         run: cargo fmt --all --check
 
@@ -107,12 +110,3 @@ jobs:
         if: always()
         run: sccache --show-stats
 
-  # Run shell contract tests (release-lib.sh, bump.sh if present)
-  test-scripts:
-    name: test scripts
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
-      - name: Run shell contract tests
-        run: bash scripts/tests/test_release_lib.sh
