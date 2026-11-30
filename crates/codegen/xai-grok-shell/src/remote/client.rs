@@ -676,6 +676,7 @@ pub(crate) fn parse_remote_model_value(
         id,
         model,
         model_family,
+        platform: None,
         base_url,
         name,
         description: get_string(obj, "description"),

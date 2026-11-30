@@ -16,10 +16,10 @@ Grok stores credentials in `~/.grok/auth.json` and reuses them across sessions. 
 
 ### Credential storage
 
-Tokens in `~/.grok/auth.json` (and MCP OAuth tokens in `~/.grok/mcp_credentials.json`) are written with owner-only permissions (`0600` on Unix). Anyone with filesystem access to those paths can use the credentials, so:
+Tokens in `~/.grok/credentials/<platform>.json` (xAI in `grok.json`, ChatGPT in `chatgpt.json`; and MCP OAuth tokens in `~/.grok/mcp_credentials.json`) are written with owner-only permissions (`0600` on Unix). Anyone with filesystem access to those paths can use the credentials, so:
 
 - Prefer full-disk encryption (FileVault, BitLocker, LUKS, or equivalent).
-- Do not copy `auth.json` or `mcp_credentials.json` into shared directories, tickets, or chat.
+- Do not copy the credential files into shared directories, tickets, or chat.
 - On multi-user hosts, keep `$HOME` / `$GROK_HOME` private to your account.
 
 ### Re-authenticate
@@ -38,6 +38,31 @@ Running `grok login` starts the sign-in flow again, replacing your cached sessio
 | `--device-auth` (alias `--device-code`) | Sign in with the device-code flow for headless or remote environments. |
 
 To sign out, run `grok logout`. It takes no flags and clears your cached credentials.
+
+### ChatGPT subscription
+
+`grok` can also authenticate with a ChatGPT subscription instead of an xAI account. Sign in once:
+
+```bash
+grok login --platform chatgpt
+```
+
+This runs a browser PKCE sign-in against OpenAI, stores the tokens in `~/.grok/credentials/chatgpt.json` (owner-only), and refreshes them automatically before a request would outlive the cached access token. Sign out with `grok logout --platform chatgpt`.
+
+Select a ChatGPT model to use it — the built-in `gpt-5.1-codex` and `gpt-5-codex` entries appear in the picker once you are signed in:
+
+```bash
+grok -m gpt-5.1-codex
+```
+
+Or pin one in `config.toml`:
+
+```toml
+[model.gpt-5.1-codex]
+platform = "chatgpt"
+```
+
+A `platform = "chatgpt"` model sends the stored access token as a bearer and adds the `chatgpt-account-id` header the backend needs to route the request. Per-model `extra_headers` still win over the platform's own headers.
 
 ---
 

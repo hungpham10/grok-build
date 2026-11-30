@@ -4,6 +4,7 @@ use reqwest::RequestBuilder;
 use xai_grok_auth::{AuthCredentialProvider, CredentialSnapshot, HttpAuth};
 
 use crate::AuthManager;
+use crate::PlatformCredential;
 use crate::backend::{ActiveAuthBackend, AuthBackend};
 use crate::grok_auth_credentials::GrokAuthCredentials;
 
@@ -1253,5 +1254,111 @@ mod tests {
             ..GrokAuth::test_default()
         };
         assert_eq!(oauth_gateway_email_from_auth(&api), None);
+    }
+}
+
+/// Sampler [`BearerResolver`](xai_grok_sampler::BearerResolver) for a non-xAI
+/// platform's stored credential.
+///
+/// The platform owns the token's lifetime: this resolver serves the cached
+/// bearer and renews it before a send that would outlive it, so a long turn
+/// never leaves with a dead ChatGPT access token. A failed refresh yields no
+/// bearer rather than a stale one, matching the wire-valid contract of
+/// [`WireValidBearerResolver`].
+pub struct PlatformBearerResolver {
+    platform: crate::PlatformId,
+    home: std::path::PathBuf,
+    http: reqwest::Client,
+    cache: arc_swap::ArcSwap<crate::PlatformCredential>,
+    refresh: tokio::sync::Mutex<()>,
+}
+
+impl PlatformBearerResolver {
+    /// The one constructor the session sampler and subagent configs share.
+    pub fn shared(
+        platform: crate::PlatformId,
+        home: std::path::PathBuf,
+        initial: Option<crate::PlatformCredential>,
+    ) -> xai_grok_sampler::SharedBearerResolver {
+        Arc::new(Self {
+            platform,
+            home,
+            http: reqwest::Client::new(),
+            cache: arc_swap::ArcSwap::from_pointee(initial.unwrap_or_else(|| {
+                crate::PlatformCredential {
+                    access_token: String::new(),
+                    refresh_token: None,
+                    expires_at: None,
+                    fields: Default::default(),
+                }
+            })),
+            refresh: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    /// The cached bearer, unless it would not survive the send.
+    fn wire_valid(&self) -> Option<String> {
+        let cached = self.cache.load_full();
+        if cached.access_token.is_empty() || cached.is_expired(SEND_SKEW) {
+            return None;
+        }
+        Some(cached.access_token.clone())
+    }
+
+    /// Renew the stored credential and swap the cache.
+    async fn renew(&self) {
+        let _guard = self.refresh.lock().await;
+        // Another task may have renewed while we waited for the lock.
+        if self.wire_valid().is_some() {
+            return;
+        }
+        match crate::platform::refresh_stored_credential(
+            self.platform.as_str(),
+            &self.home,
+            &self.http,
+        )
+        .await
+        {
+            Ok(Some(credential)) => {
+                self.cache.store(std::sync::Arc::new(credential));
+            }
+            Ok(None) => {
+                tracing::warn!(
+                    platform = %self.platform,
+                    "platform bearer: credential is gone or no longer refreshable"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(%e, platform = %self.platform, "platform bearer: refresh failed");
+            }
+        }
+    }
+}
+
+/// A cached bearer this close to expiry is not worth stamping.
+const SEND_SKEW: chrono::Duration = chrono::Duration::seconds(1);
+
+impl std::fmt::Debug for PlatformBearerResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlatformBearerResolver")
+            .field("platform", &self.platform)
+            .finish()
+    }
+}
+
+impl xai_grok_sampler::BearerResolver for PlatformBearerResolver {
+    fn current_bearer(&self) -> Option<String> {
+        self.wire_valid()
+    }
+
+    fn prepare_for_send(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            if self.wire_valid().is_some() {
+                return;
+            }
+            self.renew().await;
+        })
     }
 }

@@ -68,7 +68,8 @@ pub use flow::{
 pub use jwt::{is_jwt_expired_or_near, parse_jwt_expiration, parse_jwt_subject};
 pub use platform::{
     CatalogPage, CatalogSource, LoginContext, ModelDescriptor, Platform, PlatformContext,
-    PlatformCredential, PlatformId, UsageReport, UsageSource, WireDefaults, registry,
+    PlatformCredential, PlatformId, UsageReport, UsageSource, WireDefaults, logout_platform,
+    refresh_stored_credential, registry, run_platform_login, stored_credential,
 };
 pub use pre_tui::{PreTuiLoginOutcome, maybe_run_pre_tui_external_login};
 pub use xai_grok_config_types::AuthProviderConfig;

@@ -3246,13 +3246,55 @@ fn apply_global_scalar_defaults(
 }
 /// Built-in default models. Prefer `resolve_model_list()`.
 pub(crate) fn default_model_entries(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntry> {
-    default_models(endpoints)
+    let mut entries = default_models(endpoints);
+    // ChatGPT models only exist for a user who has signed in with ChatGPT;
+    // listing them otherwise fills the picker with entries that would 401.
+    if xai_grok_login::stored_credential(xai_grok_login::platform::CHATGPT).is_some() {
+        entries.extend(chatgpt_default_models(endpoints));
+    }
+    entries
         .into_iter()
         .map(|(key, entry)| {
-            (
-                key,
-                ModelEntry::from_config_entry(&entry, PlatformId::default()),
-            )
+            let platform = entry.platform.clone().unwrap_or_default();
+            (key, ModelEntry::from_config_entry(&entry, platform))
+        })
+        .collect()
+}
+/// The ChatGPT/codex backend's built-in model list.
+///
+/// The backend publishes a static list rather than a catalog endpoint, so these
+/// are the slugs the codex CLI sends; `platform` routes them to the ChatGPT
+/// credential and `api_backend` selects the Responses API.
+fn chatgpt_default_models(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntryConfig> {
+    let defaults = xai_grok_login::platform::registry::get(xai_grok_login::platform::CHATGPT)
+        .map(|platform| {
+            platform.wire_defaults(&xai_grok_login::PlatformContext {
+                home: &crate::util::grok_home::grok_home(),
+                grok_com_config: &Default::default(),
+                endpoints,
+                client_version: "",
+                http: &reqwest::Client::new(),
+            })
+        })
+        .unwrap_or_else(|| xai_grok_login::WireDefaults {
+            base_url: "https://chatgpt.com/backend-api/codex".to_owned(),
+            api_backend: "responses".to_owned(),
+            agent_type: default_agent_type(),
+        });
+    ["gpt-5.1-codex", "gpt-5-codex"]
+        .into_iter()
+        .map(|model| {
+            let config = ModelEntryConfig {
+                id: Some(model.to_owned()),
+                model: model.to_owned(),
+                platform: Some(PlatformId::new(xai_grok_login::platform::CHATGPT)),
+                base_url: defaults.base_url.clone(),
+                api_backend: ApiBackend::Responses,
+                agent_type: defaults.agent_type.clone(),
+                context_window: NonZeroU64::new(400_000).expect("400000 is non-zero"),
+                ..Default::default()
+            };
+            (model.to_owned(), config)
         })
         .collect()
 }
@@ -3364,6 +3406,7 @@ fn default_models(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntryCon
                 id: m.id,
                 model: m.model,
                 model_family: m.model_family,
+                platform: None,
                 base_url: endpoints.resolve_inference_base_url(),
                 api_base_url: Some(endpoints.xai_api_base_url.clone()),
                 name: m.name,
@@ -3468,6 +3511,10 @@ pub struct ModelEntryConfig {
     /// Example: { "x-anthropic-api-key" = "sk-ant-..." }
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub extra_headers: IndexMap<String, String>,
+    /// Upstream this model belongs to (e.g. "grok", "chatgpt").
+    /// Absent means the xAI platform, so existing entries keep resolving as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<PlatformId>,
     /// The total context window size in tokens for this model.
     /// Used for auto-compact threshold calculations.
     /// Required: BYOK users must explicitly set this in config.toml.
@@ -3566,6 +3613,7 @@ impl Default for ModelEntryConfig {
             reasoning_effort_server_default: false,
             variants: Vec::new(),
             extra_headers: IndexMap::new(),
+            platform: None,
             context_window: NonZeroU64::MIN,
             context_windows: Vec::new(),
             max_request_bytes: None,
@@ -3624,6 +3672,8 @@ pub struct ConfigModelOverride {
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
     pub api_backend: Option<ApiBackend>,
+    /// Upstream this model belongs to; absent inherits the catalog/default platform.
+    pub platform: Option<PlatformId>,
     #[serde(default)]
     pub extra_headers: IndexMap<String, String>,
     #[serde(default)]
@@ -3702,6 +3752,9 @@ impl ConfigModelOverride {
         }
         if let Some(ref v) = self.api_backend {
             entry.info.api_backend = v.clone();
+        }
+        if let Some(ref v) = self.platform {
+            entry.info.platform = v.clone();
         }
         if !self.extra_headers.is_empty() {
             entry.info.extra_headers = self.extra_headers.clone();
@@ -3959,6 +4012,7 @@ impl ModelInfo {
         }
     }
     pub(crate) fn from_config(entry: &ModelEntryConfig, platform: PlatformId) -> Self {
+        let platform = entry.platform.clone().unwrap_or(platform);
         ModelInfo {
             user_selectable: true,
             id: entry.id.clone(),
@@ -4446,6 +4500,13 @@ pub(crate) struct ResolvedCredentials {
     pub base_url: String,
     pub auth_type: xai_chat_state::AuthType,
     pub auth_scheme: AuthScheme,
+    /// Upstream this credential belongs to.
+    pub platform: xai_grok_login::PlatformId,
+    /// Headers the platform wants on every request that carries its credential.
+    pub platform_headers: Vec<(String, String)>,
+    /// The platform credential itself, when one was resolved; the bearer resolver
+    /// renews it in the background.
+    pub platform_credential: Option<xai_grok_login::PlatformCredential>,
 }
 /// First usable BYOK credential: a non-empty (trimmed) api_key, else the first set, non-empty env_key value.
 /// Single source of truth for has_own_credentials, resolve_credentials, and the JWT-reload path.
@@ -4464,6 +4525,25 @@ pub(crate) fn resolve_credentials(
     session_key: Option<&str>,
 ) -> ResolvedCredentials {
     let info = model.info();
+    // A non-xAI platform owns its credential file: the stored token is the bearer,
+    // whatever the xAI session state says. Falls through when nothing is stored so
+    // an unauthenticated ChatGPT model behaves like any other keyless entry.
+    if !info.platform.is_grok()
+        && let Some(credential) = xai_grok_login::stored_credential(info.platform.as_str())
+    {
+        let headers = xai_grok_login::registry::get(info.platform.as_str())
+            .map(|platform| platform.request_headers(&credential))
+            .unwrap_or_default();
+        return ResolvedCredentials {
+            api_key: Some(credential.access_token.clone()),
+            base_url: info.base_url.clone(),
+            auth_type: xai_chat_state::AuthType::ApiKey,
+            auth_scheme: AuthScheme::Bearer,
+            platform: info.platform.clone(),
+            platform_headers: headers,
+            platform_credential: Some(credential),
+        };
+    }
     let (api_key, base_url, auth_type) = if let Some(key) = model.own_credential() {
         (
             Some(key),
@@ -4522,6 +4602,9 @@ pub(crate) fn resolve_credentials(
         base_url,
         auth_type,
         auth_scheme,
+        platform: info.platform.clone(),
+        platform_headers: Vec::new(),
+        platform_credential: None,
     }
 }
 /// `disable_api_key_auth` at the credential seam: swap a first-party xAI API key for the IdP session.
@@ -4770,7 +4853,10 @@ pub(crate) fn stamp_session_local_sampler_fields(
     cfg.client_identifier = client_identifier;
     cfg.conversation_group_id = active_session_config.conversation_group_id.clone();
     cfg.attribution_callback = active_session_config.attribution_callback.clone();
-    if crate::util::is_xai_api_bearer_url(&cfg.base_url) {
+    // xAI first-party URLs inherit the session's rotating bearer; a non-xAI
+    // platform (`platform_auth`) owns its own refresher and must inherit it too,
+    // even though its URL is not an xAI one.
+    if crate::util::is_xai_api_bearer_url(&cfg.base_url) || cfg.platform_auth {
         cfg.bearer_resolver = active_session_config.bearer_resolver.clone();
     }
     cfg.max_retries = max_retries;
@@ -4842,6 +4928,16 @@ pub(crate) fn sampling_config_for_model(
     let temperature = info.temperature;
     let top_p = info.top_p;
     let mut extra_headers = info.extra_headers.clone();
+    // A platform's own headers (e.g. `chatgpt-account-id`) are defaults: a
+    // per-model `[model.<id>].extra_headers` entry always wins.
+    for (key, value) in &credentials.platform_headers {
+        if !extra_headers
+            .keys()
+            .any(|existing| existing.eq_ignore_ascii_case(key))
+        {
+            extra_headers.insert(key.clone(), value.clone());
+        }
+    }
     inject_url_derived_headers(
         &mut extra_headers,
         alpha_test_key.as_deref(),
@@ -4855,6 +4951,8 @@ pub(crate) fn sampling_config_for_model(
     );
     let request_compression =
         crate::util::config::request_compression_for_url(&credentials.base_url);
+    let platform_auth = !credentials.platform.is_grok();
+    let bearer_resolver = platform_bearer_resolver(&credentials);
     SamplerConfig {
         api_key: credentials.api_key,
         model: model_name,
@@ -4889,13 +4987,30 @@ pub(crate) fn sampling_config_for_model(
         conversation_group_id: None,
         origin_client: None,
         attribution_callback: None,
-        bearer_resolver: None,
+        bearer_resolver,
         supports_backend_search: info.supports_backend_search,
         compactions_remaining: info.compactions_remaining,
         compaction_at_tokens: info.compaction_at_tokens,
         doom_loop_recovery: None,
         header_injector: None,
+        platform_auth,
     }
+}
+/// The background token refresher for a non-xAI platform, or `None` for xAI.
+///
+/// The resolver renews the platform's stored credential before a send that would
+/// outlive the cached bearer, so a long turn cannot leave with a dead token.
+fn platform_bearer_resolver(
+    credentials: &ResolvedCredentials,
+) -> Option<xai_grok_sampler::SharedBearerResolver> {
+    let credential = credentials.platform_credential.as_ref()?;
+    Some(
+        xai_grok_login::credential_provider::PlatformBearerResolver::shared(
+            credentials.platform.clone(),
+            crate::util::grok_home::grok_home(),
+            Some(credential.clone()),
+        ),
+    )
 }
 /// Fold URL-derived headers into `extra_headers`. The sampler crate is intentionally URL-agnostic: it does not inspect `base_url` to decide which auth or staging headers to add.
 /// Replicate the URL-derived header logic at the shell boundary so callers downstream see a single homogenous header bag. cli-chat-proxy bases get `X-XAI-Token-Auth` and `x-authenticateresponse` headers.

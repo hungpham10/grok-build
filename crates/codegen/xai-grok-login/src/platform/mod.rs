@@ -20,6 +20,7 @@ use crate::config::GrokComConfig;
 use xai_grok_config::EndpointsConfig;
 
 pub mod catalog;
+pub mod chatgpt;
 pub mod grok;
 pub mod registry;
 
@@ -207,4 +208,100 @@ pub(crate) fn into_credential(auth: &crate::GrokAuth) -> PlatformCredential {
         expires_at: auth.expires_at,
         fields,
     }
+}
+
+/// Run one interactive login against `platform` and return its credential.
+///
+/// The xAI path keeps its own entry point ([`crate::flow::run_cli_login`],
+/// which returns a [`crate::GrokAuth`] the shell post-processes); this is the
+/// platform-neutral entry point every other platform uses.
+pub async fn run_platform_login(
+    platform: &'static dyn Platform,
+    grok_com_config: GrokComConfig,
+    endpoints: &EndpointsConfig,
+    client_version: &str,
+    config_device_flow: Option<bool>,
+    oauth: bool,
+    device_auth: bool,
+    devbox: bool,
+    telemetry: Option<&dyn Fn(&AuthManager)>,
+) -> anyhow::Result<PlatformCredential> {
+    let http = reqwest::Client::new();
+    let home = xai_grok_shell_base::util::grok_home::grok_home();
+    let context = PlatformContext {
+        home: &home,
+        grok_com_config: &grok_com_config,
+        endpoints,
+        client_version,
+        http: &http,
+    };
+    platform
+        .login(LoginContext {
+            platform: context,
+            config_device_flow,
+            oauth,
+            device_auth,
+            devbox,
+            telemetry,
+        })
+        .await
+}
+
+/// The stored credential of `platform`, resolved from the default `GROK_HOME`.
+///
+/// The sync seam for callers that only need "what is on disk right now"
+/// (credential resolution at config build time); refreshing is
+/// [`Platform::fresh_credential`]'s job.
+pub fn stored_credential(platform: &str) -> Option<PlatformCredential> {
+    let platform = registry::get(platform)?;
+    let home = xai_grok_shell_base::util::grok_home::grok_home();
+    let grok_com_config = GrokComConfig::default();
+    let endpoints = EndpointsConfig::default();
+    let http = reqwest::Client::new();
+    platform.credential(&PlatformContext {
+        home: &home,
+        grok_com_config: &grok_com_config,
+        endpoints: &endpoints,
+        client_version: "",
+        http: &http,
+    })
+}
+
+/// Refresh `platform`'s stored credential from `home`, if it is due.
+///
+/// The async seam for the sampler's [`BearerResolver`](xai_grok_sampler::BearerResolver):
+/// it needs neither the shell config nor the endpoints, only where the credential
+/// lives and a client to refresh with.
+pub async fn refresh_stored_credential(
+    platform: &str,
+    home: &Path,
+    http: &reqwest::Client,
+) -> anyhow::Result<Option<PlatformCredential>> {
+    // The sampler's bearer resolver needs a `Send` future, which the `Platform`
+    // trait cannot express (the xAI login future is deliberately not `Send`).
+    // Platforms with a refreshable stored credential opt in here.
+    match platform {
+        CHATGPT => chatgpt::refresh_stored(home, http).await,
+        _ => Ok(None),
+    }
+}
+
+/// Clear `platform`'s stored credential from the default `GROK_HOME`.
+///
+/// The sync seam for `grok logout --platform <id>`.
+pub fn logout_platform(platform: &str) -> anyhow::Result<()> {
+    let Some(platform) = registry::get(platform) else {
+        anyhow::bail!("unknown login platform `{platform}`");
+    };
+    let home = xai_grok_shell_base::util::grok_home::grok_home();
+    let grok_com_config = GrokComConfig::default();
+    let endpoints = EndpointsConfig::default();
+    let http = reqwest::Client::new();
+    platform.logout(&PlatformContext {
+        home: &home,
+        grok_com_config: &grok_com_config,
+        endpoints: &endpoints,
+        client_version: "",
+        http: &http,
+    })
 }

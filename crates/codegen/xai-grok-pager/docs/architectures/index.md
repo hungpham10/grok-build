@@ -20,13 +20,13 @@ way: event → action → reducer → state → view.
 | # | Document | Status | Scope |
 |---|---|---|---|
 | 01 | [TUI overview](01-tui.md) | done | Process model, UI surfaces, data flow, service integration |
-| 02 | [State model](02-state-model.md) | planned | `AppView`, `AgentSession`, `AgentView`, `ScrollbackState`, invariants |
-| 03 | [Input and actions](03-input-and-actions.md) | planned | Event loop, pane bubbling, `ActionId`, `InputOutcome`, Esc policy |
-| 04 | [Dispatch and effects](04-dispatch-and-effects.md) | planned | Reducer, `Action`/`Effect`/`TaskResult`, async execution |
-| 05 | [Rendering pipeline](05-rendering.md) | planned | Layout, scrollback, `SafeBuf`, theme, media overlays |
-| 06 | [ACP integration](06-acp-integration.md) | planned | `acp/spawn.rs`, tracker, `acp_handler`, ext methods |
-| 07 | [Core services](07-core-services.md) | planned | Config, auth, sessions, worktrees, memory, MCP, hooks, telemetry |
-| 08 | [Extension guide](08-extension-guide.md) | planned | Keybindings, views, config keys, notifications, docs |
+| 02 | [State model](02-state-model.md) | done | Ownership tree, lifetimes, per-struct field maps, mutation rules, persistence, where to add state |
+| 03 | [Input and actions](03-input-and-actions.md) | done | Event loop, pane bubbling, `ActionId`, `InputOutcome`, Esc policy |
+| 04 | [Dispatch and effects](04-dispatch-and-effects.md) | done | Reducer, `Action`/`Effect`/`TaskResult`, async execution |
+| 05 | [Rendering pipeline](05-rendering.md) | done | Layout, scrollback, `SafeBuf`, theme, media overlays |
+| 06 | [ACP integration](06-acp-integration.md) | done | `acp/spawn.rs`, tracker, `acp_handler`, ext methods |
+| 07 | [Core services](07-core-services.md) | done | Config, auth, sessions, worktrees, memory, MCP, hooks, telemetry |
+| 08 | [Extension guide](08-extension-guide.md) | done | Keybindings, views, config keys, notifications, docs |
 
 ## Conventions
 

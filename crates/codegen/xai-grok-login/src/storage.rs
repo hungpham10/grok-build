@@ -26,7 +26,7 @@ impl AuthFileLock {
     #[cfg(unix)]
     pub fn still_live(&self, auth_json_path: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
-        let lock_path = auth_json_path.with_file_name(super::manager::lock::LOCK_FILE_NAME);
+        let lock_path = super::manager::lock::lock_path_for(auth_json_path);
         let (Ok(fd_meta), Ok(path_meta)) = (self.file.metadata(), std::fs::metadata(&lock_path))
         else {
             return false;

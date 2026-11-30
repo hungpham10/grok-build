@@ -3,6 +3,21 @@
 Status: draft for `crates/codegen/xai-grok-pager/docs/architectures/01-tui.md`.
 Derived from codegraph and module docs at `7025243c`.
 
+Companion notes: [02 — State model](02-state-model.md) (ownership, lifetimes,
+mutation rules), [03 — Input and actions](03-input-and-actions.md) (keystroke
+routing, `ActionId`, `InputOutcome`, Esc policy),
+[04 — Dispatch and effects](04-dispatch-and-effects.md) (reducer, `Effect`,
+`TaskResult`), [05 — Rendering pipeline](05-rendering.md) (layout, scrollback,
+`SafeBuf`, theme, media), [06 — ACP integration](06-acp-integration.md)
+(spawn, tracker, `acp_handler`, ext methods), [07 — Core services](07-core-services.md)
+(config, auth, sessions, worktrees, memory, MCP, hooks, telemetry, voice, media),
+[08 — Extension guide](08-extension-guide.md) (keybindings, views, config,
+notifications, docs), [index](index.md) (layer model and document map). This
+note describes *flow and composition*; `02` describes *state*; `03` describes
+*input*; `04` describes *the reducer*; `05` describes *render*; `06` describes
+*ACP*; `07` describes *services*; `08` describes *extensions*. Where a section
+below names a state owner, it links to the section that defines it.
+
 ## 1. Scope
 
 This note describes the terminal UI as a system: its parts, how a frame is
@@ -58,33 +73,42 @@ deployment adds `acp/leader_bridge.rs`.
 | `Agent(AgentId)` | `AgentView` + `AgentSession` | The main chat surface |
 | `AgentDashboard` | `AppView::dashboard` | Multi-session overview; `DashboardReturn` restores the previous surface |
 
+Owner detail: `AppView` fields in [02 §3](02-state-model.md#3-appview--process-scope),
+`AgentView` + `AgentSession` in [02 §4](02-state-model.md#4-agentview--session-scope)
+and [02 §5](02-state-model.md#5-agentsession-and-agentstate), dashboard
+persistence in [02 §9](02-state-model.md#9-persistence).
+
 ### 4.2 Screen regions
 
 `AgentViewLayout::compute` (`views/agent.rs:178`) stacks the agent surface from
 `AgentViewLayoutParams`. Rows, top to bottom:
 
-| Region | Purpose |
-|---|---|
-| `status_bar` | Session title, mode, branch |
-| `tasks` | Background tasks panel |
-| `scrollback` / `scrollback_content` | Conversation blocks |
-| `todo` | Todo list |
-| `queue` | Queued prompts |
-| `btw` | `/btw` side-question panel |
-| `turn_status` | Running/cancelling/usage row |
-| `banner` | Mode-switch banner, ephemeral tips |
-| `plugin_cta` | Inline plugin call-to-action |
-| `follow_ups` | Suggestion chips |
-| `dock` | Consolidated Subagents/Tasks/Watchers/Queued panel |
-| `model_notice` | Current-model notice |
-| `voice_recording` | Recording indicator |
-| `prompt` | Composer |
-| `shortcuts` | Context hints |
-| `status_line` | Bottom status segments |
+| Region | Purpose | Backed by |
+|---|---|---|
+| `status_bar` | Session title, mode, branch | `AgentView.session` (`app/agent.rs:672`) → [02 §5](02-state-model.md#5-agentsession-and-agentstate) |
+| `tasks` | Background tasks panel | `AgentSession.bg_tasks` (`app/agent.rs:751`) |
+| `scrollback` / `scrollback_content` | Conversation blocks | `ScrollbackState` (`scrollback/state/mod.rs:53`) → [02 §7](02-state-model.md#7-scrollbackstate--conversation-plus-viewport) |
+| `todo` | Todo list | `AgentView.todo` (`app/agent_view/mod.rs:747`) |
+| `queue` | Queued prompts | `AgentSession.pending_prompts` (`app/agent.rs:686`) + `AgentView.shared_queue` (`:752`) → [02 §4](02-state-model.md#4-agentview--session-scope) |
+| `btw` | `/btw` side-question panel | `AgentView.btw_state` (`app/agent_view/mod.rs:1201`) |
+| `turn_status` | Running/cancelling/usage row | `AgentState` (`app/agent.rs:573`) → [02 §5](02-state-model.md#5-agentsession-and-agentstate) |
+| `banner` | Mode-switch banner, ephemeral tips | `AgentView.mode_switch_banner` (`app/agent_view/mod.rs:1228`) |
+| `plugin_cta` | Inline plugin call-to-action | `AgentView.plugin_cta` (`app/agent_view/mod.rs:1504`) |
+| `follow_ups` | Suggestion chips | `AgentView.follow_ups` (`app/agent_view/mod.rs:1508`) |
+| `dock` | Consolidated Subagents/Tasks/Watchers/Queued panel | `AgentView.dock_*` (`app/agent_view/mod.rs:816–843`) |
+| `model_notice` | Current-model notice | `ModelState` (`acp/model_state.rs:55`) → [02 §6](02-state-model.md#6-modelstate--two-instances-one-rule) |
+| `voice_recording` | Recording indicator | `AppView.voice_state` (`app/app_view.rs:1092`) → [02 §3](02-state-model.md#3-appview--process-scope) |
+| `prompt` | Composer | `AgentView.prompt` (`app/agent_view/mod.rs:744`) |
+| `shortcuts` | Context hints | `AgentView.input_mode` (`app/agent_view/mod.rs:856`) |
+| `status_line` | Bottom status segments | `AppView.status_line` (`app/app_view.rs:549`) → [02 §3](02-state-model.md#3-appview--process-scope) |
 
 `timeline_width` / `scrollbar_x` replace the scrollbar gutter with a timeline
 rail when enabled. Short terminals force `cta_height` and `follow_ups_height` to
 zero so the prompt and scrollback are never starved.
+
+Regions render state that already exists; none of them compute or cache business
+data during draw. See [02 §10](02-state-model.md#10-mutation-rules) for what
+draw may touch (`scratch`, `cursor`, layout cache only).
 
 ### 4.3 Panes and focus
 
@@ -92,6 +116,12 @@ zero so the prompt and scrollback are never starved.
 `Tasks`, `Dock`. `PaneAreas::hit_test` maps a screen position to a pane;
 `active_contexts_for_pane` (`app/agent_view/mod.rs:198`) maps a pane to the
 action contexts used for key lookup.
+
+Focus is state, not a render artifact: `AgentView.active_pane`
+(`app/agent_view/mod.rs:815`) survives redraws and is read by the Esc policy and
+by `PaneAreas::hit_test`. Hit rectangles (`pane_areas`, `:967`) are written
+during layout and consumed by the next input event, so they lag one frame after
+a resize. See [02 §4](02-state-model.md#4-agentview--session-scope).
 
 ### 4.4 Overlays and modals
 
@@ -104,6 +134,15 @@ action contexts used for key lookup.
 Overlays are drawn after the base surface and may steal input before panes see
 it.
 
+Overlay state lives on `AgentView` (`active_modal` `app/agent_view/mod.rs:876`,
+`question_view` `:1245`, `elicitation_view` `:1246`, `block_viewer` `:1234`,
+`plan_approval_view` `:1345`), except surfaces owned by the app
+(`AppView.dashboard` `app/app_view.rs:1061`,
+`AppView.import_claude_modal` `:1046`). An overlay that needs data from both
+should hold only the interaction state and read the rest from its owner. Field
+map: [02 §3](02-state-model.md#3-appview--process-scope),
+[02 §4](02-state-model.md#4-agentview--session-scope).
+
 ### 4.5 Status line and context bar
 
 `app/status_line.rs` and `app/status_blocks.rs` build the bottom row from
@@ -112,18 +151,29 @@ visibility. `views/context_bar.rs` renders the per-turn context summary.
 
 ## 5. State model
 
-| Owner | Holds | Lifetime |
-|---|---|---|
-| `AppView` | `active_view`, agents map, dashboard, appearance, overlays, auth/trust, pending action | Process |
-| `AgentSession` (`app/agent.rs:672`) | `acp_tx`, `session_id`, `models`, `state`, `cwd`, queue, yolo/auto, prompt history | Session |
-| `AgentState` (`app/agent.rs:573`) | `Idle`, `TurnRunning`, `TurnCancelling`, `CommandRunning`, `CommandCancelling` | Turn |
-| `AgentView` | Scroll, selection, focus, `InputMode`, pane layout, modals | Session |
-| `ScrollbackState` | Entries, blocks, turns, selection, search | Session |
-| `ModelState` | Available models, current model, effort | Session |
+The full model — ownership tree, lifetimes, per-field clusters, mutation rules —
+lives in [02 — State model](02-state-model.md). This is the one-paragraph summary
+needed to read the rest of this note.
 
-`AgentView` is a view-model: it owns both business state (session, entries) and
-UI state (scroll, focus). The module doc flags a future split into `AgentData`
-and `AgentViewState` when multi-agent views need shared data.
+`AppView` (`app/app_view.rs:499`) is process-scoped and owns the agents map, the
+shared `ModelState`, appearance, overlays, auth, and the dashboard
+([02 §3](02-state-model.md#3-appview--process-scope)). Each `AgentView`
+(`app/agent_view/mod.rs:740`) owns its `AgentSession` by value, its
+`ScrollbackState`, its panes, and its mode/overlay state
+([02 §4](02-state-model.md#4-agentview--session-scope)). `AgentSession`
+(`app/agent.rs:672`) is the business half: ACP handle, session id, model state,
+`AgentState`, queue, tracker
+([02 §5](02-state-model.md#5-agentsession-and-agentstate)). `AgentState`
+(`app/agent.rs:573`) is turn-scoped and mutually exclusive. `ScrollbackState`
+(`scrollback/state/mod.rs:53`) owns entries, viewport, selection, and turn
+navigation ([02 §7](02-state-model.md#7-scrollbackstate--conversation-plus-viewport)).
+`AcpUpdateTracker` (`acp/tracker.rs:360`) is projection state that turns ACP
+notifications into scrollback entries and is reset per turn
+([02 §8](02-state-model.md#8-acpupdatetracker--the-projection-layer)).
+
+`AgentView` mixes business and UI state today (module doc, `agent_view/mod.rs`
+lines 1–5); the planned `AgentData` / `AgentViewState` split is tracked in
+[02 §4](02-state-model.md#4-agentview--session-scope).
 
 ## 6. Data flow
 
@@ -145,12 +195,18 @@ flowchart TD
   GL --> OUT[InputOutcome]
 ```
 
-`InputOutcome` (`app/app_view.rs:355`): `Action`, `ActionThenForward`,
+`InputOutcome` ([03 §4](03-input-and-actions.md#4-inputoutcome-and-pendingaction), `app/app_view.rs:355`): `Action`, `ActionThenForward`,
 `ActionPair`, `ArmPending`, `Changed`, `Unchanged`.
 
-The Esc policy is explicit in `app/agent_view/mod.rs:27-39`: a running turn
+The Esc policy ([03 §5](03-input-and-actions.md#5-esc-policy-rationale)) is explicit in `app/agent_view/mod.rs:27-39`: a running turn
 never cancels on Esc; a cancelling turn swallows it; idle with a non-empty prompt
 arms a double-press clear; idle with messages arms a double-press rewind picker.
+
+Every terminal outcome is either a state mutation (via `Action`) or an armed
+pending action. `ArmPending` writes `AgentView.pending_action` /
+`AppView.pending_action` (`app/app_view.rs:534`), which is what makes the
+double-press gestures stateful across frames. Predicates that gate the policy
+read `AgentState` ([02 §5](02-state-model.md#5-agentsession-and-agentstate)).
 
 ### 6.2 Action → Effect → TaskResult
 
@@ -171,7 +227,16 @@ sequenceDiagram
 
 `dispatch` is synchronous and deterministic (`dispatch/mod.rs:1-10`): no
 terminal, network, or filesystem. `effects` (`effects/mod.rs:1-3`) owns the async
-half. This split is what makes dispatch testable without tokio or a terminal.
+half. Field-level write rules are
+[04 — Dispatch and effects](04-dispatch-and-effects.md). This split is what
+makes dispatch testable without tokio or a terminal.
+
+The diagram is also the write barrier: `dispatch` is the only writer of
+`AppView`, and `effects` writes nothing. Effects produced mid-dispatch are
+buffered in `AppView.pending_effects` (`app/app_view.rs:682`) and drained by the
+loop; `dispatch_depth` (`:754`) guards re-entry. Writer table:
+[02 §10](02-state-model.md#10-mutation-rules); buffering rules:
+[02 §3](02-state-model.md#3-appview--process-scope).
 
 ### 6.3 ACP update
 
@@ -183,6 +248,15 @@ half. This split is what makes dispatch testable without tokio or a terminal.
 A notification mutates `AgentSession`/`AgentView` and appends `RenderBlock`s to
 the scrollback. Client decisions (plan approval, permission answers, elicitation)
 travel back as ACP ext responses and re-enter as actions.
+
+What a notification writes is not arbitrary. Streaming turns go through
+`AcpUpdateTracker::handle_update` (`acp/tracker.rs:941`), which owns in-flight
+tool calls and orphan updates until `finish_turn` (`:1034`) commits them to the
+scrollback. Anything read from the tracker by the view is a bug; it must first
+become an entry
+([02 §8](02-state-model.md#8-acpupdatetracker--the-projection-layer)). Replay is
+fenced by `AgentView.last_applied_event_seq` / `last_seen_event_seq`
+([02 §4](02-state-model.md#4-agentview--session-scope)).
 
 ### 6.4 Config reload
 
@@ -201,8 +275,13 @@ allowlisted.
    syntax, glyph fallback, and media overlays.
 5. `terminal_output` flushes; `draw.rs` owns cursor state and escape writing.
 
-Rendering is read-only with respect to state: the draw path must not mutate
-business state.
+Rendering is read-only with respect to business state. The documented exceptions
+are `AppView.scratch` (`app/app_view.rs:529`), `AppView.cursor` (`:532`), and the
+scrollback layout cache (`scrollback/state/mod.rs:162`). Geometry changes must
+bump `ScrollbackState::generation` and content changes
+`content_generation`, or the cache serves stale layout
+([02 §7](02-state-model.md#7-scrollbackstate--conversation-plus-viewport),
+[02 §10](02-state-model.md#10-mutation-rules)).
 
 ## 8. Integration with core services
 
@@ -226,6 +305,18 @@ business state.
 The boundary rule: the pager asks the agent to do work and renders the result.
 Business rules (permissions, compaction, tool execution) stay in the shell.
 
+Each service maps to state described in `02`: agent runtime →
+`AcpUpdateTracker` ([§8](02-state-model.md#8-acpupdatetracker--the-projection-layer));
+configuration → `AppView.current_ui` / `appearance`
+([§3](02-state-model.md#3-appview--process-scope)); auth →
+`AppView.auth_state` / `trust_state`; sessions → `AgentView` + `AgentSession`
+([§4](02-state-model.md#4-agentview--session-scope),
+[§5](02-state-model.md#5-agentsession-and-agentstate)); worktrees →
+`AgentSession.cwd` / `is_worktree`; voice → `AppView.voice_state`; media →
+`AgentView.inline_media_cache`. Only the dashboard layout is persisted by the
+pager; everything else is reloaded or replayed
+([02 §9](02-state-model.md#9-persistence)).
+
 ## 9. Extension guide
 
 | Change | Files |
@@ -247,9 +338,14 @@ stay outside `user-guide/` so they are not shipped to users.
 - The event loop is the only place that touches the terminal.
 - Input bubbling is explicit in code; `context_matches` does not hide it.
 - Esc never cancels a running turn.
-- `AgentDashboard` state lives on `AppView`, not in the enum variant.
-- `AgentView` mixes data and view state today; a split is planned.
-- Draw must not mutate business state.
+- `AgentDashboard` state lives on `AppView`, not in the enum variant
+  ([02 §3](02-state-model.md#3-appview--process-scope)).
+- `AgentView` mixes data and view state today; a split is planned
+  ([02 §4](02-state-model.md#4-agentview--session-scope)).
+- Draw must not mutate business state; see the `scratch` / `cursor` /
+  layout-cache exception in [02 §10](02-state-model.md#10-mutation-rules).
+- `AppView.models` and `AgentSession.models` move together
+  ([02 §6](02-state-model.md#6-modelstate--two-instances-one-rule)).
 - `ActivePane::Dock` hit-tests its embedded queue body as `Queue` first.
 
 ## 11. Source map
@@ -268,3 +364,5 @@ stay outside `user-guide/` so they are not shipped to users.
 | Widgets | `src/views/` |
 | Renderer | `xai-grok-pager-render/src/render/` |
 | Layout | `src/views/agent.rs` |
+| State model | `docs/architectures/02-state-model.md` |
+| Architecture index | `docs/architectures/index.md` |

@@ -1663,6 +1663,77 @@ fn auth_scheme_defaults_to_bearer_when_not_set_in_config() {
     assert_eq!(info.auth_type, "bearer");
 }
 #[test]
+fn platform_headers_are_defaults_under_model_headers() {
+    let mut model = test_model_entry(
+        "gpt-5.1-codex",
+        "https://chatgpt.com/backend-api/codex",
+        None,
+        None,
+        None,
+    );
+    model.info.platform = xai_grok_login::PlatformId::new(xai_grok_login::platform::CHATGPT);
+    model
+        .info
+        .extra_headers
+        .insert("ChatGPT-Account-Id".to_owned(), "model-wins".to_owned());
+    let creds = ResolvedCredentials {
+        api_key: Some("platform-token".to_owned()),
+        base_url: model.info.base_url.clone(),
+        auth_type: xai_chat_state::AuthType::ApiKey,
+        auth_scheme: AuthScheme::Bearer,
+        platform: model.info.platform.clone(),
+        platform_headers: vec![
+            ("chatgpt-account-id".to_owned(), "platform-loses".to_owned()),
+            ("x-platform-extra".to_owned(), "kept".to_owned()),
+        ],
+        platform_credential: None,
+    };
+    let config = sampling_config_for_model(&model, creds, None, None, None, None);
+    // The model's own spelling wins; the platform only fills gaps.
+    assert_eq!(
+        config
+            .extra_headers
+            .get("ChatGPT-Account-Id")
+            .map(String::as_str),
+        Some("model-wins")
+    );
+    assert!(
+        !config.extra_headers.keys().any(
+            |key| key.eq_ignore_ascii_case("chatgpt-account-id") && key != "ChatGPT-Account-Id"
+        )
+    );
+    assert_eq!(
+        config
+            .extra_headers
+            .get("x-platform-extra")
+            .map(String::as_str),
+        Some("kept")
+    );
+    assert!(config.platform_auth);
+    assert!(
+        config.bearer_resolver.is_none(),
+        "no credential, no refresher"
+    );
+}
+
+#[test]
+fn xai_models_never_get_platform_auth() {
+    let model = test_model_entry(
+        "grok-4.5",
+        "https://api.x.ai/v1",
+        Some("sk-xai"),
+        None,
+        None,
+    );
+    let creds = resolve_credentials(&model, None);
+    assert!(creds.platform.is_grok());
+    assert!(creds.platform_headers.is_empty());
+    let config = sampling_config_for_model(&model, creds, None, None, None, None);
+    assert!(!config.platform_auth);
+    assert!(config.bearer_resolver.is_none());
+}
+
+#[test]
 fn has_own_credentials_guards_session_vs_external_key() {
     let endpoints = EndpointsConfig::default();
     for (model_id, entry) in default_model_entries(&endpoints) {
