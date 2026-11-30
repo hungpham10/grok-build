@@ -55,11 +55,17 @@ GROK_RELEASE_REPO=hungpham10/grok-build \
 - Use `/plan` or `Shift+Tab` to enter plan mode
 - For complex changes, break into sub-tasks with clear acceptance criteria
 
-### 2. Writing Code
+### 2. Create PR
+- Open PR with clear description of changes
+- Reference any related issues
+
+### 3. Writing Code
 - Follow existing code style and patterns in the codebase
-- Use `cargo check` frequently to catch type errors early
-- Run relevant unit tests: `cargo test -p <package>`
+- Run `cargo fmt --all` for formating
+- Create a new PR and branch, after that push code to github, waiting github action to run using `gh run list -L 1 --json databaseId,status` for fetching run by id and status. If status is `completed`, everything is done, if not, check if this pipeline is failed or not and use `gh run view <databaseId> --json jobs --jq '.jobs[] | select(.conclusion == "failure") | {name, databaseId}'` to see which jobs has bee failed and use `gh run view <databaseId> --log-failed` to see log of failure job.
+- Update change code for fixing and back to pushing commit fix
 - Keep changes minimal and focused
+- Keep history clean; avoid force-pushing after review starts
 
 ### 3. Code Review with MCP Codegraph
 Before submitting a PR:
@@ -67,16 +73,6 @@ Before submitting a PR:
 - Use `codegraph_callers` / `codegraph_callees` to trace impact
 - Use `codegraph_flow` to understand call chains
 - Verify no unintended side effects on related code paths
-
-### 4. Create PR
-- Push commits to a feature branch
-- Open PR with clear description of changes
-- Reference any related issues
-- Ensure CI passes (`cargo check`, `cargo test`)
-
-### 5. Push Commits to PR
-- Push additional commits as needed for review feedback
-- Keep history clean; avoid force-pushing after review starts
 
 ### 6. Tag Release RC for Testing (optional)
 - For major changes, consider a test release in a fork/test repo

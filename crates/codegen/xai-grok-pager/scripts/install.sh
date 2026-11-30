@@ -232,25 +232,55 @@ if [ -n "${GROK_RELEASE_REPO:-}" ]; then
         version="$TARGET"
     else
         echo "Fetching latest ${CHANNEL} version from GitHub..." >&2
-        if [ "$CHANNEL" != "stable" ]; then
-            # /releases/latest skips pre-releases, so it only answers for stable.
-            echo "Note: GitHub installs resolve the latest stable release; GROK_CHANNEL=${CHANNEL} affects config only." >&2
-        fi
-        release_url="https://api.github.com/repos/${GROK_RELEASE_REPO}/releases/latest"
-        release_json=$(download_file "$release_url" 2>/dev/null) || true
-        if [ -z "$release_json" ]; then
-            echo "Error: failed to fetch latest release from ${release_url}" >&2
-            exit 1
-        fi
-        tag=$(json_get "$release_json" "tag_name")
-        if [ -z "$tag" ]; then
-            echo "Error: could not parse tag_name from ${release_url}" >&2
-            exit 1
-        fi
-        version="${tag#v}"
-        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._]+)?$ ]]; then
-            echo "Error: invalid version in tag '$tag' (expected vX.Y.Z)" >&2
-            exit 1
+        if [ "$CHANNEL" = "rc" ]; then
+            # Resolve the latest prerelease for RC channel
+            release_url="https://api.github.com/repos/${GROK_RELEASE_REPO}/releases"
+            release_json=$(download_file "$release_url" 2>/dev/null) || true
+            if [ -z "$release_json" ]; then
+                echo "Error: failed to fetch releases from ${release_url}" >&2
+                exit 1
+            fi
+            # Find first release with prerelease: true
+            # JSON format: [{"tag_name": "v1.0.46-rc1", "prerelease": true, ...}, ...]
+            version=$(printf '%s' "$release_json" | \
+                grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | \
+                sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/' | \
+                while IFS= read -r tag; do
+                    # Check if this release is a prerelease
+                    prerelease=$(printf '%s' "$release_json" | \
+                        sed -n "s/.*\"tag_name\"[[:space:]]*:[[:space:]]*\"$tag\"[^}]*\"prerelease\"[[:space:]]*:[[:space:]]*\([^,}]*\).*/\1/p")
+                    if [ "$prerelease" = "true" ]; then
+                        echo "${tag#v}"
+                        break
+                    fi
+                done)
+            if [ -z "$version" ]; then
+                echo "Error: no prerelease found for channel rc" >&2
+                exit 1
+            fi
+            echo "Found RC version: $version" >&2
+        else
+            # Stable and alpha/enterprise use releases/latest (skips prereleases)
+            if [ "$CHANNEL" != "stable" ]; then
+                # /releases/latest skips pre-releases, so it only answers for stable.
+                echo "Note: GitHub installs resolve the latest stable release; GROK_CHANNEL=${CHANNEL} affects config only." >&2
+            fi
+            release_url="https://api.github.com/repos/${GROK_RELEASE_REPO}/releases/latest"
+            release_json=$(download_file "$release_url" 2>/dev/null) || true
+            if [ -z "$release_json" ]; then
+                echo "Error: failed to fetch latest release from ${release_url}" >&2
+                exit 1
+            fi
+            tag=$(json_get "$release_json" "tag_name")
+            if [ -z "$tag" ]; then
+                echo "Error: could not parse tag_name from ${release_url}" >&2
+                exit 1
+            fi
+            version="${tag#v}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._]+)?$ ]]; then
+                echo "Error: invalid version in tag '$tag' (expected vX.Y.Z)" >&2
+                exit 1
+            fi
         fi
     fi
 
