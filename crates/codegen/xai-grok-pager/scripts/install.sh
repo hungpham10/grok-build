@@ -240,7 +240,7 @@ if [ -n "${GROK_RELEASE_REPO:-}" ]; then
                 echo "Error: failed to fetch releases from ${release_url}" >&2
                 exit 1
             fi
-            # Find first release with prerelease: true using Python for robust JSON parsing
+            # Find first (latest) release with prerelease: true using Python for robust JSON parsing
             version=$(python3 -c "
 import json, sys
 data = sys.stdin.read()
