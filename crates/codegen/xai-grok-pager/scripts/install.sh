@@ -240,21 +240,23 @@ if [ -n "${GROK_RELEASE_REPO:-}" ]; then
                 echo "Error: failed to fetch releases from ${release_url}" >&2
                 exit 1
             fi
-            # Find first release with prerelease: true
-            # JSON format: [{"tag_name": "v1.0.46-rc1", "prerelease": true, ...}, ...]
-            version=$(printf '%s' "$release_json" | \
-                grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | \
-                sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/' | \
-                while IFS= read -r tag; do
-                    # Check if this release is a prerelease
-                    prerelease=$(printf '%s' "$release_json" | \
-                        sed -n "s/.*\"tag_name\"[[:space:]]*:[[:space:]]*\"$tag\"[^}]*\"prerelease\"[[:space:]]*:[[:space:]]*\([^,}]*\).*/\1/p")
-                    if [ "$prerelease" = "true" ]; then
-                        echo "${tag#v}"
-                        break
-                    fi
-                done)
-            if [ -z "$version" ]; then
+            # Find first release with prerelease: true using Python for robust JSON parsing
+            version=$(python3 -c "
+import json, sys
+data = sys.stdin.read()
+try:
+    releases = json.loads(data)
+except json.JSONDecodeError:
+    sys.exit(1)
+for r in releases:
+    if r.get('prerelease') is True:
+        tag = r.get('tag_name', '')
+        if tag.startswith('v'):
+            print(tag[1:])
+            sys.exit(0)
+sys.exit(1)
+" <<< "$release_json")
+            if [ $? -ne 0 ] || [ -z "$version" ]; then
                 echo "Error: no prerelease found for channel rc" >&2
                 exit 1
             fi
