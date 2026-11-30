@@ -412,8 +412,18 @@ const INSTALL_SCRIPTS: [&str; 2] = ["install.sh", "install-enterprise.sh"];
 // Test cases for GROK_RELEASE_REPO installs
 const RELEASE_REPO_TEST_CASES: [(&str, &str, &str, &str); 2] = [
     // (script, channel, target_version, expected_url_contains)
-    ("install.sh", "stable", "1.0.46", "releases/download/v1.0.46/grok-1.0.46-"),
-    ("install.sh", "rc", "1.0.46-rc1", "releases/download/v1.0.46-rc1/grok-1.0.46-rc1-"),
+    (
+        "install.sh",
+        "stable",
+        "1.0.46",
+        "releases/download/v1.0.46/grok-1.0.46-",
+    ),
+    (
+        "install.sh",
+        "rc",
+        "1.0.46-rc1",
+        "releases/download/v1.0.46-rc1/grok-1.0.46-rc1-",
+    ),
 ];
 
 const BAD_PROXY_URLS: &[&str] = &[
@@ -510,10 +520,10 @@ fn install_sh_uses_release_repo_pinned_rc() {
             eprintln!("skipping: {script} not found relative to crate; run under cargo");
             return;
         };
-        
+
         // Build the expected URL pattern
         let expected = format!("releases/download/v{target_version}/grok-{target_version}-");
-        
+
         assert!(
             urls.contains(&expected),
             "{script} channel={channel} target={target_version}: must request {expected}, urls:\n{urls}"
@@ -530,10 +540,10 @@ fn install_sh_uses_release_repo_pinned_rc() {
             eprintln!("skipping: {script} not found relative to crate; run under cargo");
             return;
         };
-        
+
         // Build the expected URL pattern
         let expected = format!("releases/download/v{target_version}/grok-{target_version}-");
-        
+
         assert!(
             urls.contains(&expected),
             "{script} channel={channel} target={target_version}: must request {expected}, urls:\n{urls}"
@@ -548,12 +558,12 @@ fn install_sh_uses_release_repo_rc_channel() {
     // This test verifies the URL construction logic for the RC channel path.
     // The actual API call is mocked via the fake curl, but we verify the
     // script parses the JSON correctly.
-    
+
     let Some(install_sh) = install_sh_path() else {
         eprintln!("skipping: install.sh not found relative to crate; run under cargo");
         return;
     };
-    
+
     // This test validates that when GROK_CHANNEL=rc, the script
     // queries /releases (not /releases/latest) and picks the first
     // prerelease: true entry. We don't run the full script here since

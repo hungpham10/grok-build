@@ -62,7 +62,7 @@ GROK_RELEASE_REPO=hungpham10/grok-build \
 ### 3. Writing Code
 - Follow existing code style and patterns in the codebase
 - Run `cargo fmt --all` for formating
-- Create a new PR and branch, after that push code to github, waiting github action to run using `gh run list -L 1 --json databaseId,status` for fetching run by id and status. If status is `completed`, everything is done, if not, check if this pipeline is failed or not and use `gh run view <databaseId> --json jobs --jq '.jobs[] | select(.conclusion == "failure") | {name, databaseId}'` to see which jobs has bee failed and use `gh run view <databaseId> --log-failed` to see log of failure job.
+- Create a new PR and branch, after that push code to github, waiting github action to run using `gh run list --repo hungpham10/grok-build -L 1 --json databaseId,status` for fetching run by id and status. If status is `completed`, everything is done, if not, check if this pipeline is failed or not and use `gh run view <databaseId> --repo hungpham10/grok-build --json jobs --jq '.jobs[] | select(.conclusion == "failure") | {name, databaseId}'` to see which jobs has bee failed and use `gh run view <databaseId> --repo hungpham10/grok-build --log-failed` to see log of failure jobs. In case of running jobs, we can use `gh run watch <databaseId> --repo hungpham10/grok-build --exit-status`.
 - Update change code for fixing and back to pushing commit fix
 - Keep changes minimal and focused
 - Keep history clean; avoid force-pushing after review starts
