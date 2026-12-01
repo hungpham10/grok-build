@@ -1,25 +1,35 @@
-# Talking to ChatGPT (the codex backend)
+# 09 — ChatGPT backend
 
-How `grok` authenticates against a ChatGPT subscription, how it discovers the
-model list, and how it sends an inference request. Everything here was read off
-the reference implementation in `../assistant` (`codex-rs`) and off this repo.
+Status: draft for `crates/codegen/xai-grok-pager/docs/architectures/09-chatgpt-backend.md`.
+Derived from codegraph and module docs at `1a0560c7`.
 
-The short version:
+Companion notes: [07 — Core services](07-core-services.md) (auth, config),
+[02 — State model](02-state-model.md) (where the catalog lands),
+[08 — Extension guide](08-extension-guide.md) (adding a platform),
+[index](index.md).
+
+## 1. Scope
+
+How `grok` talks to a ChatGPT subscription: the login flow, model discovery, and
+the inference request. This note spans three crates — `xai-grok-login` (auth and
+catalog), `xai-grok-shell` (prefetch and model list), `xai-grok-sampler` (wire) —
+because the protocol does.
+
+Everything below was read off the reference implementation in `../assistant`
+(`codex-rs`) and off this repo.
 
 | Step | Request |
 |---|---|
 | Sign in | PKCE authorization-code flow against `https://auth.openai.com`, loopback callback |
 | Discover models | `GET https://chatgpt.com/backend-api/codex/models?client_version=<X.Y.Z>` |
 | Infer | `POST https://chatgpt.com/backend-api/codex/responses` (SSE) |
-| Refresh | `POST https://auth.openai.com/oauth/token` with a **JSON** body |
+| Refresh | `POST https://auth.openai.com/oauth/token` (JSON body) |
 | Revoke | `POST https://auth.openai.com/oauth/revoke` (form body) |
 
----
+## 2. Why the catalog is fetched, not hardcoded
 
-## 1. Why this document exists
-
-`grok login --platform chatgpt` succeeds, the picker then offers
-`gpt-5.1-codex` and `gpt-5-codex`, and the first request fails with:
+`grok login --platform chatgpt` succeeded, but the picker offered
+`gpt-5.1-codex` and `gpt-5-codex`, and the first request failed with:
 
 ```json
 {
@@ -41,10 +51,10 @@ invalid_request_response(format!(
 ))
 ```
 
-So this is not a plan limitation and not a header problem. It is a **stale model
-catalog**. `gpt-5-codex` is a migration *source* in Codex
+So this was neither a plan limitation nor a header problem. It was a **stale
+model catalog**. `gpt-5-codex` is a migration *source* in Codex
 (`codex-rs/tui/src/model_migration.rs:492` migrates it to `gpt-5.1-codex-max`),
-and `gpt-5.1-codex` is two generations behind the current bundled catalog
+and `gpt-5.1-codex` was two generations behind the bundled catalog
 (`codex-rs/providers/models-manager/models.json`):
 
 | slug | display name | visibility | priority |
@@ -73,14 +83,12 @@ if should_use_remote_models_only {
 // otherwise: merge over the bundled catalog
 ```
 
-That is the whole fix in one sentence: **fetch the catalog, and let it replace
-the seed list when the account is a ChatGPT account.**
+The rule `grok` follows: **fetch the catalog; the seeds are an offline fallback
+only.**
 
----
+## 3. Authentication
 
-## 2. Authentication
-
-### 2.1 Authorize
+### 3.1 Authorize
 
 ```
 GET https://auth.openai.com/oauth/authorize
@@ -98,7 +106,7 @@ GET https://auth.openai.com/oauth/authorize
 
 Reference: `codex-rs/providers/login/src/server.rs:553` (`build_authorize_url`).
 
-Three details that matter and are easy to get wrong:
+Three details that are easy to get wrong:
 
 - **`%20`, never `+`.** Codex builds the query with `urlencoding::encode`.
   `url::form_urlencoded` emits `+`, and a strict authorize parser reads
@@ -109,7 +117,7 @@ Three details that matter and are easy to get wrong:
 - **`codex_cli_simplified_flow=true`** and the two `api.connectors.*` scopes are
   part of the same request.
 
-### 2.2 Token exchange
+### 3.2 Token exchange
 
 Form-encoded (`server.rs:784` `exchange_code_for_tokens`):
 
@@ -122,7 +130,7 @@ grant_type=authorization_code&code=..&redirect_uri=..&client_id=..&code_verifier
 
 Response: `{ id_token, access_token, refresh_token }`.
 
-### 2.3 Refresh
+### 3.3 Refresh
 
 **JSON**, not form (`codex-rs/providers/login/src/auth/manager.rs`):
 
@@ -137,7 +145,7 @@ Content-Type: application/json
 
 The asymmetry is real: exchange is form-encoded, refresh is JSON.
 
-### 2.4 Storage
+### 3.4 Storage
 
 Codex writes `~/.codex/auth.json`:
 
@@ -158,7 +166,7 @@ Codex writes `~/.codex/auth.json`:
 `~/.codex/auth.json` as a read-only fallback, so a Codex user does not have to
 sign in twice.
 
-### 2.5 Claims that matter
+### 3.5 Claims that matter
 
 Decoded from `id_token` without signature verification (it arrived over TLS from
 the authorization server):
@@ -169,9 +177,7 @@ the authorization server):
 | `chatgpt_plan_type` | display only |
 | `email` | display only |
 
----
-
-## 3. Model discovery
+## 4. Model discovery
 
 ```
 GET https://chatgpt.com/backend-api/codex/models?client_version=<X.Y.Z>
@@ -180,7 +186,7 @@ GET https://chatgpt.com/backend-api/codex/models?client_version=<X.Y.Z>
 `client_version` is the product version with any pre-release suffix stripped
 (`codex-rs/providers/models-manager/src/lib.rs:26`).
 
-### 3.1 Headers
+### 4.1 Headers
 
 | Header | Value | Reference |
 |---|---|---|
@@ -188,13 +194,13 @@ GET https://chatgpt.com/backend-api/codex/models?client_version=<X.Y.Z>
 | `ChatGPT-Account-ID` | `chatgpt_account_id` claim | same |
 | `originator` | `codex_cli_rs` | `default_client.rs:339` |
 | `version` | product compatibility version | `model-provider-info/src/lib.rs:440` |
-| `User-Agent` | `codex_cli_rs/<version> (<os>; <arch>)` | `default_client.rs` |
+| `User-Agent` | `codex_cli_rs/<version>` | `default_client.rs` |
 | `accept` | `application/json` | reqwest default |
 
 Header names are case-insensitive; `http::HeaderMap` normalises
 `ChatGPT-Account-ID` and `chatgpt-account-id` to the same key.
 
-### 3.2 Response
+### 4.2 Response
 
 Primary shape (`codex-rs/protocol/src/openai_models.rs:617`):
 
@@ -222,7 +228,7 @@ An OpenAI-compatible `{"data": [...]}` is also accepted
 | `apply_patch_tool_type` | patch tool shape |
 | `supports_parallel_tool_calls` | tool-call fan-out |
 
-### 3.3 Caching
+### 4.3 Caching
 
 - `ETag` is stored with the list and revalidated (`manager.rs:414`
   `refresh_if_new_etag`).
@@ -232,9 +238,7 @@ An OpenAI-compatible `{"data": [...]}` is also accepted
   `cache_identity_for_provider`), so a xAI list can never be served to ChatGPT.
 - TTL: `CACHE_TTL` (`xai-grok-cloud-config`).
 
----
-
-## 4. Inference
+## 5. Inference
 
 ```
 POST https://chatgpt.com/backend-api/codex/responses
@@ -274,146 +278,39 @@ second, reasoning items cannot be replayed across turns.
 
 Streaming is SSE (`text/event-stream`); the terminal event carries `usage`.
 
----
+## 6. Where this lives in `grok`
 
-## 5. What `grok` already does right
+### 6.1 Crates
 
 | Concern | Where | Status |
 |---|---|---|
-| Backend base URL | `xai-grok-login/src/platform/chatgpt.rs:40` | ✅ `https://chatgpt.com/backend-api/codex` |
+| Backend base URL | `xai-grok-login/src/platform/chatgpt.rs` (`BASE_URL`) | ✅ `https://chatgpt.com/backend-api/codex` |
 | Bearer ownership | `AuthScheme::Bearer` in the sampler | ✅ |
 | Account header | `ChatGptPlatform::request_headers` | ✅ `chatgpt-account-id` |
 | Wire backend | `ApiBackend::Responses` | ✅ |
-| `store: false` | `xai-grok-sampler/src/client.rs:1249` | ✅ |
-| Encrypted reasoning | `xai-grok-sampler/src/client.rs:1272` | ✅ |
-| Authorize URL | `authorize_url` | ✅ fixed (`%20` + `originator`) |
-| **Model discovery** | `chatgpt_default_models` | ❌ hardcoded, stale |
-| **Catalog cache** | — | ❌ re-seeded every launch |
-| **Plan filtering** | — | ❌ every account sees both slugs |
+| `store: false` | `xai-grok-sampler/src/client.rs` (`apply_response_defaults`) | ✅ |
+| Encrypted reasoning | same, `include` default | ✅ |
+| Authorize URL | `authorize_url` | ✅ `%20` + `originator` |
+| Catalog source | `ChatGptCatalogSource` impl `CatalogSource` | ✅ `GET {BASE_URL}/models` |
+| Prefetch merge | `remote/model_source/platform.rs`, `remote_config/fetch.rs` | ✅ additive |
+| Catalog cache | `ModelsCacheScope` per platform | ✅ `models-platform/<id>/<account>` |
+| Offline seeds | `agent/config.rs` `chatgpt_default_models` | ✅ fallback only |
 
----
+### 6.2 `CatalogSource`
 
-## 6. The fix
+`Platform::catalog()` (`xai-grok-login/src/platform/mod.rs`) returns
+`Option<Box<dyn CatalogSource>>`. `ChatGptCatalogSource` implements it against
+`GET {BASE_URL}/models`, sending the bearer, `chatgpt-account-id`, `originator`
+and `version` headers, dropping `visibility == "hide"` entries, and defaulting a
+missing context window to 400 000. `CatalogSource::fetch` is deliberately
+synchronous so it can sit behind the startup blocking prefetch; `reqwest`'s
+`blocking` feature is already enabled in that crate.
 
-### 6.1 Step 1 — stop shipping retired slugs
+### 6.3 Prefetch merge
 
-`crates/codegen/xai-grok-shell/src/agent/config.rs`, `chatgpt_default_models`:
-replace `["gpt-5.1-codex", "gpt-5-codex"]` with the current bundled set. This is
-the offline fallback only; it must never be the source of truth again.
-
-### 6.2 Step 2 — implement `CatalogSource` for ChatGPT
-
-`Platform::catalog()` already exists
-(`crates/codegen/xai-grok-login/src/platform/mod.rs:186`) and returns
-`Option<Box<dyn CatalogSource>>`. `ChatGptPlatform::catalog` currently returns
-`None` with a comment claiming the backend has no catalog endpoint. That comment
-is wrong: `GET {BASE_URL}/models` is the endpoint.
-
-Add to `crates/codegen/xai-grok-login/src/platform/chatgpt.rs`:
-
-```rust
-/// `GET {BASE_URL}/models` — the plan-filtered model list.
-struct ChatGptCatalogSource;
-
-impl CatalogSource for ChatGptCatalogSource {
-    fn cache_origin(&self) -> String {
-        format!("{BASE_URL}/models")
-    }
-
-    fn fetch(&self, cred: Option<&PlatformCredential>) -> Result<CatalogPage, CatalogError> {
-        let cred = cred.ok_or(CatalogError::MissingCredential)?;
-        let client = reqwest::blocking::Client::new();
-        let mut request = client
-            .get(format!("{BASE_URL}/models"))
-            .query(&[("client_version", xai_grok_version::VERSION)])
-            .header("Authorization", format!("Bearer {}", cred.access_token))
-            .header("originator", ORIGINATOR)
-            .header("version", xai_grok_version::VERSION);
-        if let Some(account_id) = cred.field("account_id") {
-            request = request.header("chatgpt-account-id", account_id);
-        }
-        let response = request.send()?;
-        let status = response.status();
-        let etag = response
-            .headers()
-            .get("etag")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let body = response.text()?;
-        if !status.is_success() {
-            return Err(CatalogError::Status { status: status.as_u16(), body });
-        }
-        let parsed: ModelsResponse = serde_json::from_str(&body)
-            .map_err(|e| CatalogError::Parse(e.to_string()))?;
-        let models = parsed
-            .models
-            .into_iter()
-            .filter(|m| m.visibility != "hide")
-            .map(|m| ModelDescriptor {
-                id: m.slug,
-                display_name: m.display_name,
-                context_window: m.context_window,
-                base_url: None,
-                api_backend: None,
-                agent_type: None,
-            })
-            .collect();
-        Ok(CatalogPage { models, etag })
-    }
-}
-```
-
-with
-
-```rust
-#[derive(Deserialize)]
-struct ModelsResponse {
-    #[serde(default)]
-    models: Vec<ModelsResponseModel>,
-}
-
-#[derive(Deserialize)]
-struct ModelsResponseModel {
-    slug: String,
-    #[serde(default)]
-    display_name: Option<String>,
-    #[serde(default)]
-    context_window: Option<u64>,
-    /// `"list"` or `"hide"`; anything unknown is treated as listed.
-    #[serde(default)]
-    visibility: String,
-}
-```
-
-and
-
-```rust
-fn catalog(&self, _ctx: &PlatformContext<'_>) -> Option<Box<dyn CatalogSource>> {
-    Some(Box::new(ChatGptCatalogSource))
-}
-```
-
-`reqwest` already has the `blocking` feature in this crate
-(`crates/codegen/xai-grok-login/Cargo.toml`), and `CatalogSource::fetch` is
-deliberately synchronous so it can sit behind the startup blocking prefetch.
-
-### 6.3 Step 3 — merge the platform catalog into the startup prefetch
-
-`crates/codegen/xai-grok-shell/src/remote/model_source.rs` gains a platform
-source that adapts `CatalogSource` to the existing `ModelSource` trait:
-
-```rust
-pub(crate) struct PlatformCatalogSource {
-    platform: &'static dyn Platform,
-    credential: PlatformCredential,
-    wire: WireDefaults,
-}
-
-impl ModelSource for PlatformCatalogSource {
-    fn cache_origin(&self) -> String { self.platform.catalog(...).cache_origin() }
-    fn fetch(&self, _auth: Option<&GrokAuth>) -> Result<FetchModelsResult, BackendError> { ... }
-}
-```
+`PlatformCatalogSource` (`remote/model_source/platform.rs`) adapts a platform
+catalog to the shell's `ModelSource` seam, so the startup prefetch, the on-disk
+models cache and ETag revalidation apply unchanged.
 
 `ModelDescriptor` → `ModelEntryConfig`:
 
@@ -427,33 +324,29 @@ impl ModelSource for PlatformCatalogSource {
 | `wire.api_backend` | `api_backend = ApiBackend::Responses` |
 | `wire.agent_type` | `agent_type` |
 
-Then in `crates/codegen/xai-grok-shell/src/agent/remote_config/fetch.rs`:
+`prefetch_models_blocking` merges the platform list into the xAI list:
 
 ```rust
-pub(crate) fn prefetch_models_blocking(...) -> Option<IndexMap<String, ModelEntry>> {
-    let primary = /* existing OAI prefetch */;
-    let extra = crate::remote::platform_catalog_prefetch(endpoints, auth);
-    match (primary, extra) {
-        (Some(mut map), Some(extra)) => {
-            for (k, v) in extra { map.entry(k).or_insert(v); }
-            Some(map)
-        }
-        (Some(map), None) => Some(map),
-        // ChatGPT-only user: the xAI source has no credential, so the
-        // platform list is the whole catalog.
-        (None, Some(extra)) if auth.is_none() => Some(extra),
-        (None, _) => None,
+match (primary, extra) {
+    (Some(mut map), Some(extra)) => {
+        for (key, entry) in extra { map.entry(key).or_insert(entry); }
+        Some(map)
     }
+    (Some(map), None) => Some(map),
+    // ChatGPT-only user: the xAI source has no credential, so the
+    // platform list is the whole catalog.
+    (None, Some(extra)) if auth.is_none() => Some(extra),
+    (None, _) => None,
 }
 ```
 
-The `auth.is_none()` guard is what keeps an xAI session from losing its bundled
-defaults when the proxy fetch fails: in that case we still return `None` and
-`resolve_model_list` falls back to `default_model_entries`.
+The merge is **additive**: a failed xAI fetch still returns `None` and
+`resolve_model_list` falls back to `default_model_entries`, so an xAI session
+never loses its bundled defaults to a ChatGPT-only list.
 
-### 6.4 Step 4 — cache scope
+### 6.4 Cache scope
 
-The platform catalog gets its own `ModelsCacheScope`, so switching between an
+Each platform catalog gets its own `ModelsCacheScope`, so switching between an
 xAI and a ChatGPT login never cross-contaminates:
 
 ```rust
@@ -464,21 +357,20 @@ ModelsCacheScope {
 }
 ```
 
-### 6.5 Step 5 — tests
+## 7. Tests
 
-1. `authorize_url` uses `%20` and carries `originator` (already added).
+`cargo test -p xai-grok-login` covers the platform:
+
+1. `authorize_url` uses `%20` and carries `originator`.
 2. Catalog parse: a `{"models":[…]}` fixture with one `list` and one `hide`
    entry yields exactly one `ModelDescriptor`.
-3. `visibility: "hide"` is dropped.
-4. Non-2xx becomes `CatalogError::Status` with the status and body.
-5. Missing credential becomes `CatalogError::MissingCredential`.
-6. Descriptor → `ModelEntryConfig` stamps `platform`, `base_url`,
-   `ApiBackend::Responses`, and the 400k default context window.
-7. A retired-slug 400 is surfaced verbatim (no retry, no silent substitution).
+3. `visibility: "hide"` is dropped; a missing window falls back to 400 000.
+4. Missing credential becomes `CatalogError::MissingCredential`.
+5. `cache_origin` is the `/models` endpoint.
 
----
+A retired-slug 400 is surfaced verbatim — no retry, no silent substitution.
 
-## 7. Open questions
+## 8. Open questions
 
 - **Usage endpoint.** `Platform::usage()` still returns `None` for ChatGPT. Codex
   reads rate limits from response headers, not a dedicated endpoint; a
@@ -488,5 +380,7 @@ ModelsCacheScope {
   `[model.<id>]` win over prefetched entries. That is correct for xAI; for
   ChatGPT it means a stale config entry can still pin a retired slug. The
   retired-slug 400 is the backstop.
+- **Reasoning menu.** `ModelDescriptor` carries no `supported_reasoning_levels`,
+  so a ChatGPT model gets no effort menu until the descriptor grows one.
 - **`gpt-5.6-*` naming.** The bundled catalog is the authority; if the backend
-  renames again, step 2 picks it up with no code change.
+  renames again, §6.2 picks it up with no code change.

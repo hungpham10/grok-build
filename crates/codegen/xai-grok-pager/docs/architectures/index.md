@@ -27,6 +27,7 @@ way: event → action → reducer → state → view.
 | 06 | [ACP integration](06-acp-integration.md) | done | `acp/spawn.rs`, tracker, `acp_handler`, ext methods |
 | 07 | [Core services](07-core-services.md) | done | Config, auth, sessions, worktrees, memory, MCP, hooks, telemetry |
 | 08 | [Extension guide](08-extension-guide.md) | done | Keybindings, views, config keys, notifications, docs |
+| 09 | [ChatGPT backend](09-chatgpt-backend.md) | done | ChatGPT login, model discovery, inference against the codex backend |
 
 ## Conventions
 
@@ -39,4 +40,7 @@ way: event → action → reducer → state → view.
 
 ## Reading order
 
-01 → 02 → 03 → 04 → 05 → 06 → 07 → 08.
+01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09.
+
+09 is cross-crate: it spans `xai-grok-login`, `xai-grok-shell` and
+`xai-grok-sampler`, so read it after 07 (auth) and 08 (extension points).
