@@ -25,9 +25,10 @@ use serde::Serialize;
 use sha2::Digest as _;
 use sha2::Sha256;
 
-use super::catalog::{CatalogSource, UsageSource};
+use super::catalog::{CatalogError, CatalogPage, CatalogSource, UsageSource};
 use super::{
-    BoxFuture, CHATGPT, LoginContext, Platform, PlatformContext, PlatformCredential, WireDefaults,
+    BoxFuture, CHATGPT, LoginContext, ModelDescriptor, Platform, PlatformContext,
+    PlatformCredential, WireDefaults,
 };
 use crate::manager::lock::{Heartbeat, try_lock_auth_file_async};
 use crate::storage;
@@ -56,8 +57,100 @@ const REFRESH_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 const AGENT_TYPE: &str = "grok-build-plan";
 /// Client identity the authorization server expects on the authorize request.
 const ORIGINATOR: &str = "codex_cli_rs";
+/// Context window assumed when the catalog omits one.
+const DEFAULT_CONTEXT_WINDOW: u64 = 400_000;
 
 pub struct ChatGptPlatform;
+
+/// `GET {BASE_URL}/models` — the plan-filtered model list.
+///
+/// The backend is the authority on which slugs a ChatGPT account may use, so
+/// this is the only place model slugs are discovered. The bundled seed list in
+/// the shell is an offline fallback, never a source of truth.
+struct ChatGptCatalogSource;
+
+impl CatalogSource for ChatGptCatalogSource {
+    fn cache_origin(&self) -> String {
+        format!("{BASE_URL}/models")
+    }
+
+    fn fetch(&self, cred: Option<&PlatformCredential>) -> Result<CatalogPage, CatalogError> {
+        let cred = cred.ok_or(CatalogError::MissingCredential)?;
+        let response = reqwest::blocking::Client::new()
+            .get(format!("{BASE_URL}/models"))
+            .query(&[("client_version", xai_grok_version::VERSION)])
+            .header("Authorization", format!("Bearer {}", cred.access_token))
+            .header("originator", ORIGINATOR)
+            .header("version", xai_grok_version::VERSION)
+            .header(
+                "User-Agent",
+                format!("{ORIGINATOR}/{}", xai_grok_version::VERSION),
+            )
+            .header(
+                "chatgpt-account-id",
+                cred.field("account_id").unwrap_or_default(),
+            )
+            .send()?;
+        let status = response.status();
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body = response.text()?;
+        if !status.is_success() {
+            return Err(CatalogError::Status {
+                status: status.as_u16(),
+                body,
+            });
+        }
+        let parsed: ModelsResponse =
+            serde_json::from_str(&body).map_err(|error| CatalogError::Parse(error.to_string()))?;
+        let models = parsed
+            .models
+            .into_iter()
+            // `hide` entries are internal (auto-review, compaction helpers); the
+            // picker must never offer them.
+            .filter(|model| model.visibility.as_deref() != Some("hide"))
+            .map(|model| ModelDescriptor {
+                context_window: Some(catalog_context_window(&model)),
+                id: model.slug,
+                display_name: model.display_name,
+                base_url: None,
+                api_backend: None,
+                agent_type: None,
+            })
+            .collect();
+        Ok(CatalogPage { models, etag })
+    }
+}
+
+/// The subset of `GET {BASE_URL}/models` this platform reads.
+#[derive(Debug, Deserialize)]
+struct ModelsResponse {
+    #[serde(default)]
+    models: Vec<ModelsResponseModel>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelsResponseModel {
+    slug: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    context_window: Option<u64>,
+    /// `"list"` or `"hide"`; anything unrecognised is treated as listed.
+    #[serde(default)]
+    visibility: Option<String>,
+}
+
+/// Resolve the context window a catalog entry implies.
+fn catalog_context_window(model: &ModelsResponseModel) -> u64 {
+    model
+        .context_window
+        .filter(|window| *window > 0)
+        .unwrap_or(DEFAULT_CONTEXT_WINDOW)
+}
 
 /// `~/.grok/credentials/chatgpt.json`, in Codex's `auth.json` shape.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -298,8 +391,7 @@ impl Platform for ChatGptPlatform {
     }
 
     fn catalog(&self, _ctx: &PlatformContext<'_>) -> Option<Box<dyn CatalogSource>> {
-        // The codex backend publishes a static model list, not a catalog endpoint.
-        None
+        Some(Box::new(ChatGptCatalogSource))
     }
 
     fn cache_identity(&self) -> String {
@@ -647,8 +739,8 @@ mod tests {
         assert_eq!(uri, "http://localhost:1457/auth/callback");
     }
 
-    #[test]
-    fn bind_callback_listener_fallbacks_when_first_port_busy() {
+    #[tokio::test]
+    async fn bind_callback_listener_fallbacks_when_first_port_busy() {
         // Bind 1455 first, then call the helper; it should fall back to 1457.
         let first = match tokio::net::TcpListener::bind(("127.0.0.1", CALLBACK_PORTS[0])).await {
             Ok(l) => l,
@@ -675,6 +767,57 @@ mod tests {
                 eprintln!("Fallback bind also failed (sandboxed CI?): {e}");
             }
         }
+    }
+
+    #[test]
+    fn catalog_source_origin_is_the_models_endpoint() {
+        let source = ChatGptCatalogSource;
+        assert_eq!(
+            CatalogSource::cache_origin(&source),
+            "https://chatgpt.com/backend-api/codex/models"
+        );
+    }
+
+    #[test]
+    fn catalog_fetch_requires_a_credential() {
+        let source = ChatGptCatalogSource;
+        assert!(matches!(
+            CatalogSource::fetch(&source, None),
+            Err(CatalogError::MissingCredential)
+        ));
+    }
+
+    #[test]
+    fn catalog_response_drops_hidden_models_and_defaults_the_window() {
+        let body = r#"{
+            "models": [
+                { "slug": "gpt-5.6-terra", "display_name": "GPT-5.6-Terra", "context_window": 400000, "visibility": "list" },
+                { "slug": "codex-auto-review", "display_name": "Codex Auto Review", "visibility": "hide" }
+            ]
+        }"#;
+        let parsed: ModelsResponse = serde_json::from_str(body).expect("parses");
+        let models: Vec<ModelDescriptor> = parsed
+            .models
+            .into_iter()
+            .filter(|model| model.visibility.as_deref() != Some("hide"))
+            .map(|model| ModelDescriptor {
+                context_window: Some(catalog_context_window(&model)),
+                id: model.slug,
+                display_name: model.display_name,
+                base_url: None,
+                api_backend: None,
+                agent_type: None,
+            })
+            .collect();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "gpt-5.6-terra");
+        assert_eq!(models[0].context_window, Some(400_000));
+
+        // An entry without a window falls back to the default.
+        let bare: ModelsResponse =
+            serde_json::from_str(r#"{"models":[{"slug":"gpt-5.2"}]}"#).expect("parses");
+        let window = catalog_context_window(&bare.models[0]);
+        assert_eq!(window, DEFAULT_CONTEXT_WINDOW);
     }
 
     #[test]

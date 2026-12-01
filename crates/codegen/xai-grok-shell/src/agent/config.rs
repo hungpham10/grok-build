@@ -3260,11 +3260,16 @@ pub(crate) fn default_model_entries(endpoints: &EndpointsConfig) -> IndexMap<Str
         })
         .collect()
 }
-/// The ChatGPT/codex backend's built-in model list.
+/// Offline fallback for the ChatGPT/codex model list.
 ///
-/// The backend publishes a static list rather than a catalog endpoint, so these
-/// are the slugs the codex CLI sends; `platform` routes them to the ChatGPT
-/// credential and `api_backend` selects the Responses API.
+/// The backend publishes the authoritative, plan-filtered list at
+/// `GET {base_url}/models` (see `platform::chatgpt::ChatGptCatalogSource`); the
+/// startup prefetch merges it over these seeds. Keep this list current with the
+/// bundled catalog in `codex-rs/providers/models-manager/models.json` — a
+/// retired slug is a hard 400 from the backend, not a fallback.
+///
+/// `platform` routes an entry to the ChatGPT credential and `api_backend`
+/// selects the Responses API.
 fn chatgpt_default_models(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntryConfig> {
     let defaults = xai_grok_login::platform::registry::get(xai_grok_login::platform::CHATGPT)
         .map(|platform| {
@@ -3281,22 +3286,30 @@ fn chatgpt_default_models(endpoints: &EndpointsConfig) -> IndexMap<String, Model
             api_backend: "responses".to_owned(),
             agent_type: default_agent_type(),
         });
-    ["gpt-5.1-codex", "gpt-5-codex"]
-        .into_iter()
-        .map(|model| {
-            let config = ModelEntryConfig {
-                id: Some(model.to_owned()),
-                model: model.to_owned(),
-                platform: Some(PlatformId::new(xai_grok_login::platform::CHATGPT)),
-                base_url: defaults.base_url.clone(),
-                api_backend: ApiBackend::Responses,
-                agent_type: defaults.agent_type.clone(),
-                context_window: NonZeroU64::new(400_000).expect("400000 is non-zero"),
-                ..Default::default()
-            };
-            (model.to_owned(), config)
-        })
-        .collect()
+    [
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-5.5",
+        "gpt-5.4",
+        "gpt-5.4-mini",
+        "gpt-5.2",
+    ]
+    .into_iter()
+    .map(|model| {
+        let config = ModelEntryConfig {
+            id: Some(model.to_owned()),
+            model: model.to_owned(),
+            platform: Some(PlatformId::new(xai_grok_login::platform::CHATGPT)),
+            base_url: defaults.base_url.clone(),
+            api_backend: ApiBackend::Responses,
+            agent_type: defaults.agent_type.clone(),
+            context_window: NonZeroU64::new(400_000).expect("400000 is non-zero"),
+            ..Default::default()
+        };
+        (model.to_owned(), config)
+    })
+    .collect()
 }
 /// Resolve a model against the available model map.
 /// Checks the map key (id) first, then falls back to a slug scan.

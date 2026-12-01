@@ -7,7 +7,8 @@ use crate::agent::config::{self, ModelEntry};
 use crate::auth::PlatformId;
 use crate::remote::{FetchModelsResult, ModelSource, active_model_source};
 use xai_grok_cloud_config::remote_settings::{
-    ModelsPrefetch, fetch_catalog, prefetch_catalog_blocking,
+    CacheAuthMethod, ModelsCacheScope, ModelsPrefetch, fetch_catalog, prefetch_catalog_blocking,
+    scope_hash,
 };
 use xai_grok_login::GrokAuth;
 
@@ -39,12 +40,53 @@ pub(crate) fn prefetch_models_blocking(
 ) -> Option<IndexMap<String, ModelEntry>> {
     let source = active_model_source(endpoints, fetch_auth);
     let scope = resolve_models_cache_scope(endpoints, fetch_auth, auth);
-    prefetch_catalog_blocking(
-        &ModelsCacheManager::new(),
-        &scope,
-        crate::agent::remote_config::models_fetch_enabled(endpoints, auth),
-        || fetched_model_map(&source, auth, endpoints, fetch_auth),
-    )
+    let enabled = crate::agent::remote_config::models_fetch_enabled(endpoints, auth);
+    let primary = prefetch_catalog_blocking(&ModelsCacheManager::new(), &scope, enabled, || {
+        fetched_model_map(&source, auth, endpoints, fetch_auth)
+    });
+    // A platform catalog (ChatGPT) is additive: it must never displace the xAI
+    // defaults when the xAI fetch is the one that failed. A signed-out user has
+    // no xAI source at all, so the platform list is the whole catalog there.
+    let extra = platform_catalog_prefetch(enabled);
+    match (primary, extra) {
+        (Some(mut map), Some(extra)) => {
+            for (key, entry) in extra {
+                map.entry(key).or_insert(entry);
+            }
+            Some(map)
+        }
+        (Some(map), None) => Some(map),
+        (None, Some(extra)) if auth.is_none() => Some(extra),
+        (None, _) => None,
+    }
+}
+
+/// Catalogs published by a login platform, each under its own cache scope so a
+/// ChatGPT list is never served to an xAI session or vice versa.
+fn platform_catalog_prefetch(enabled: bool) -> Option<IndexMap<String, ModelEntry>> {
+    let mut merged: IndexMap<String, ModelEntry> = IndexMap::new();
+    for source in crate::remote::platform_catalog_sources() {
+        let scope = ModelsCacheScope {
+            auth_method: CacheAuthMethod::ApiKey,
+            origin: source.cache_origin(),
+            identity: scope_hash(&["models-platform", source.platform_id(), source.account_id()]),
+        };
+        let fetched =
+            prefetch_catalog_blocking(&ModelsCacheManager::new(), &scope, enabled, || {
+                let result = source.fetch(/*auth*/ None).ok()?;
+                if result.models.is_empty() {
+                    return None;
+                }
+                Some((
+                    build_prefetched_map(result.models, /*base_url*/ None),
+                    result.etag,
+                ))
+            });
+        if let Some(map) = fetched {
+            merged.extend(map);
+        }
+    }
+    (!merged.is_empty()).then_some(merged)
 }
 
 pub(in crate::agent::remote_config) fn fetch_models_uncommitted(
