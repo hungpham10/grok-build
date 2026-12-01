@@ -836,6 +836,9 @@ async fn read_parent_sampling_config(
                 doom_loop_recovery: ctx.sampling_config.doom_loop_recovery,
                 header_injector: ctx.sampling_config.header_injector.clone(),
                 platform_auth: ctx.sampling_config.platform_auth,
+                system_prompt_placement: ctx
+                    .models_manager
+                    .model_system_prompt_placement(catalog_model_id.0.as_ref()),
             };
             let model_id = ctx.model_id.clone();
             let global_model_id = ctx.models_manager.current_model_id();

@@ -618,6 +618,40 @@ impl LengthPolicy {
     }
 }
 
+/// Where a Responses API request carries the conversation's
+/// [`ConversationItem::System`] entries.
+///
+/// Backends disagree on this, and the rule is a property of the *model*, not of the
+/// provider: Codex expresses the same distinction as `use_responses_lite` on
+/// `ModelInfo`, so every catalog entry picks its own placement (see
+/// `ModelEntryConfig::system_prompt_placement`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemPromptPlacement {
+    /// `role: "system"` inside `input`. What the xAI Responses API expects, and the
+    /// historical behavior of every model.
+    #[default]
+    Input,
+    /// The top-level `instructions` field; the system entries leave `input`.
+    /// What the ChatGPT codex backend expects for non-lite models.
+    Instructions,
+    /// `role: "developer"` inside `input`. What the ChatGPT codex backend expects for
+    /// `use_responses_lite` models, and the only system-ish role it accepts.
+    Developer,
+}
+
+impl SystemPromptPlacement {
+    /// Parse a catalog/config string (`"input"`, `"instructions"`, `"developer"`).
+    /// Anything unrecognised keeps the default, so a stale catalog can never break a model.
+    pub fn from_wire(value: &str) -> Self {
+        match value {
+            "instructions" => Self::Instructions,
+            "developer" => Self::Developer,
+            _ => Self::Input,
+        }
+    }
+}
+
 /// A complete conversation request that can be sent to either API.
 #[derive(Debug, Clone, Default)]
 pub struct ConversationRequest {

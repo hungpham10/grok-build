@@ -235,6 +235,7 @@ impl ShellToolsetConfig {
             attribution_callback: None,
             bearer_resolver: None,
             platform_auth: false,
+            system_prompt_placement: Default::default(),
             supports_backend_search: false,
             compactions_remaining: None,
             compaction_at_tokens: None,

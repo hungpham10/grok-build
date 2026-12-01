@@ -121,6 +121,11 @@ pub struct ModelDescriptor {
     pub api_backend: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<String>,
+    /// Where this model's Responses request carries the system prompt:
+    /// `"input"`, `"instructions"` or `"developer"`.
+    /// A per-model wire rule; absent leaves the shell default (`"input"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt_placement: Option<String>,
 }
 
 /// Wire settings every model of a platform inherits unless it overrides them.

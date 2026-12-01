@@ -295,6 +295,7 @@ Streaming is SSE (`text/event-stream`); the terminal event carries `usage`.
 | Prefetch merge | `remote/model_source/platform.rs`, `remote_config/fetch.rs` | ✅ additive |
 | Catalog cache | `ModelsCacheScope` per platform | ✅ `models-platform/<id>/<account>` |
 | Offline seeds | `agent/config.rs` `chatgpt_default_models` | ✅ fallback only |
+| System prompt placement | `ModelEntryConfig::system_prompt_placement` | ✅ per model |
 
 ### 6.2 `CatalogSource`
 
@@ -323,6 +324,7 @@ models cache and ETag revalidation apply unchanged.
 | `wire.base_url` | `base_url` |
 | `wire.api_backend` | `api_backend = ApiBackend::Responses` |
 | `wire.agent_type` | `agent_type` |
+| `system_prompt_placement` | `system_prompt_placement` (see §6.5) |
 
 `prefetch_models_blocking` merges the platform list into the xAI list:
 
@@ -357,6 +359,35 @@ ModelsCacheScope {
 }
 ```
 
+### 6.5 System prompt placement
+
+The ChatGPT backend rejects a system message inside `input`:
+
+```json
+{ "error": { "message": "Bad request (400): System messages are not allowed" } }
+```
+
+Codex never sends one — `is_api_message` drops `role == "system"` at record time
+(`codex-rs/codex/core/src/context_manager/history.rs:494`) — and it decides per
+**model**, not per provider, via `ModelInfo.use_responses_lite`
+(`codex-rs/codex/core/src/client.rs:919`): a lite model gets the base instructions
+as a `developer` message, every other model in the top-level `instructions` field.
+
+`grok` mirrors that with one per-model field,
+`ModelEntryConfig::system_prompt_placement`
+(`SystemPromptPlacement::{Input, Instructions, Developer}`):
+
+| Placement | Wire | Who sets it |
+|---|---|---|
+| `input` | `role: "system"` in `input` | default; every xAI model |
+| `instructions` | top-level `instructions` | ChatGPT catalog, `use_responses_lite == false` |
+| `developer` | `role: "developer"` in `input` | ChatGPT catalog lite models; offline seeds |
+
+The catalog is the source of truth (`ChatGptCatalogSource` reads
+`use_responses_lite` from `/models`), `[model.<id>]` in config.toml overrides it,
+and `ConversationRequest::to_create_response(placement)` renders the request. The
+field is a property of the model object, never of the `platform` id.
+
 ## 7. Tests
 
 `cargo test -p xai-grok-login` covers the platform:
@@ -367,6 +398,12 @@ ModelsCacheScope {
 3. `visibility: "hide"` is dropped; a missing window falls back to 400 000.
 4. Missing credential becomes `CatalogError::MissingCredential`.
 5. `cache_origin` is the `/models` endpoint.
+6. Placement: `use_responses_lite` maps to `developer`, otherwise
+   `instructions`.
+
+`xai-grok-sampling-types` covers the rendering: `input` keeps the system role,
+`developer` rewrites it, `instructions` lifts the text out of `input` and joins
+multiple entries.
 
 A retired-slug 400 is surfaced verbatim — no retry, no silent substitution.
 
@@ -384,3 +421,9 @@ A retired-slug 400 is surfaced verbatim — no retry, no silent substitution.
   so a ChatGPT model gets no effort menu until the descriptor grows one.
 - **`gpt-5.6-*` naming.** The bundled catalog is the authority; if the backend
   renames again, §6.2 picks it up with no code change.
+- **Responses-lite tools.** `use_responses_lite` also moves `tools` into an
+  `additional_tools` input item and drops the top-level `tools` /
+  `parallel_tool_calls` (`client.rs:919-949`). Only the system-prompt half is
+  implemented; if the backend enforces the tool half, a lite model needs that
+  follow-up. The flag is already read from `/models`, so it can be persisted
+  per model without a protocol change.

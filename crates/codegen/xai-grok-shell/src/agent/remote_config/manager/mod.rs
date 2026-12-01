@@ -605,6 +605,21 @@ impl ModelsManager {
             .unwrap_or(false)
     }
 
+    /// Where this model's Responses request carries the system prompt.
+    /// A per-model wire rule from the catalog; `Input` when the model is unknown.
+    pub(crate) fn model_system_prompt_placement(
+        &self,
+        model_id: &str,
+    ) -> xai_grok_sampling_types::SystemPromptPlacement {
+        self.inner
+            .catalog
+            .read()
+            .models
+            .get(model_id)
+            .map(|e| e.info().system_prompt_placement)
+            .unwrap_or_default()
+    }
+
     pub(crate) fn model_compactions_remaining(
         &self,
         model_id: &str,

@@ -1229,7 +1229,8 @@ fn build_responses_input_preserves_multi_turn_ordering() {
     ];
 
     let req = ConversationRequest::from_items(items);
-    let input = super::responses::build_responses_input(&req);
+    let (input, _instructions) =
+        super::responses::build_responses_input(&req, SystemPromptPlacement::Input);
     let rs::InputParam::Items(wire_items) = input else {
         panic!("expected Items input");
     };
@@ -1648,4 +1649,71 @@ fn serialized_body_contains_no_placeholder_strings() {
         2,
         "both reasoning siblings must be present"
     );
+}
+
+fn system_prompt_request() -> ConversationRequest {
+    ConversationRequest::from_items(vec![
+        ConversationItem::system("be brief"),
+        ConversationItem::user("hi"),
+    ])
+}
+
+fn first_message(input: rs::InputParam) -> (usize, rs::Role) {
+    let rs::InputParam::Items(items) = input else {
+        panic!("expected Items input");
+    };
+    let rs::InputItem::EasyMessage(message) = &items[0] else {
+        panic!("expected an easy message");
+    };
+    (items.len(), message.role)
+}
+
+#[test]
+fn system_prompt_placement_input_keeps_the_system_role() {
+    let built = system_prompt_request().to_create_response(SystemPromptPlacement::Input);
+    assert_eq!(built.instructions, None);
+    // System + user: the system entry stays in `input`.
+    assert_eq!(first_message(built.input), (2, rs::Role::System));
+}
+
+#[test]
+fn system_prompt_placement_developer_rewrites_the_role() {
+    // The ChatGPT codex backend rejects `role: "system"` in `input`.
+    let built = system_prompt_request().to_create_response(SystemPromptPlacement::Developer);
+    assert_eq!(built.instructions, None);
+    assert_eq!(first_message(built.input), (2, rs::Role::Developer));
+}
+
+#[test]
+fn system_prompt_placement_instructions_lifts_the_prompt_out_of_input() {
+    let built = system_prompt_request().to_create_response(SystemPromptPlacement::Instructions);
+    assert_eq!(built.instructions.as_deref(), Some("be brief"));
+    assert_eq!(first_message(built.input), (1, rs::Role::User));
+}
+
+#[test]
+fn system_prompt_placement_instructions_joins_every_system_entry() {
+    let req = ConversationRequest::from_items(vec![
+        ConversationItem::system("first"),
+        ConversationItem::system("second"),
+        ConversationItem::user("hi"),
+    ]);
+    let built = req.to_create_response(SystemPromptPlacement::Instructions);
+    assert_eq!(built.instructions.as_deref(), Some("first\n\nsecond"));
+    assert_eq!(first_message(built.input), (1, rs::Role::User));
+}
+
+#[test]
+fn from_impl_keeps_the_historical_input_placement() {
+    let req = system_prompt_request();
+    let via_from: rs::CreateResponse = (&req).into();
+    let explicit = req.to_create_response(SystemPromptPlacement::Input);
+    assert_eq!(via_from.instructions, explicit.instructions);
+    let rs::InputParam::Items(items) = via_from.input else {
+        panic!("expected Items input");
+    };
+    let rs::InputItem::EasyMessage(message) = &items[0] else {
+        panic!("expected an easy message");
+    };
+    assert_eq!(message.role, rs::Role::System);
 }

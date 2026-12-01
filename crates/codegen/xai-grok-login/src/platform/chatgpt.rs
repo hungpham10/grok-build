@@ -112,14 +112,7 @@ impl CatalogSource for ChatGptCatalogSource {
             // `hide` entries are internal (auto-review, compaction helpers); the
             // picker must never offer them.
             .filter(|model| model.visibility.as_deref() != Some("hide"))
-            .map(|model| ModelDescriptor {
-                context_window: Some(catalog_context_window(&model)),
-                id: model.slug,
-                display_name: model.display_name,
-                base_url: None,
-                api_backend: None,
-                agent_type: None,
-            })
+            .map(catalog_descriptor)
             .collect();
         Ok(CatalogPage { models, etag })
     }
@@ -142,6 +135,33 @@ struct ModelsResponseModel {
     /// `"list"` or `"hide"`; anything unrecognised is treated as listed.
     #[serde(default)]
     visibility: Option<String>,
+    /// Codex's "responses lite" marker: instructions and tools ride inside
+    /// `input` as developer messages instead of the top-level fields.
+    #[serde(default)]
+    use_responses_lite: Option<bool>,
+}
+
+/// Map one `/models` entry to a catalog descriptor.
+///
+/// The backend rejects `role: "system"` in `input` (`400: System messages are not
+/// allowed`), so the placement follows Codex: a `use_responses_lite` model gets the
+/// system prompt as a developer message, every other model in the top-level
+/// `instructions` field.
+fn catalog_descriptor(model: ModelsResponseModel) -> ModelDescriptor {
+    let system_prompt_placement = if model.use_responses_lite.unwrap_or(false) {
+        "developer"
+    } else {
+        "instructions"
+    };
+    ModelDescriptor {
+        context_window: Some(catalog_context_window(&model)),
+        id: model.slug,
+        display_name: model.display_name,
+        base_url: None,
+        api_backend: None,
+        agent_type: None,
+        system_prompt_placement: Some(system_prompt_placement.to_owned()),
+    }
 }
 
 /// Resolve the context window a catalog entry implies.
@@ -800,18 +820,28 @@ mod tests {
             .models
             .into_iter()
             .filter(|model| model.visibility.as_deref() != Some("hide"))
-            .map(|model| ModelDescriptor {
-                context_window: Some(catalog_context_window(&model)),
-                id: model.slug,
-                display_name: model.display_name,
-                base_url: None,
-                api_backend: None,
-                agent_type: None,
-            })
+            .map(catalog_descriptor)
             .collect();
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "gpt-5.6-terra");
         assert_eq!(models[0].context_window, Some(400_000));
+        // Non-lite codex models take the system prompt in `instructions`.
+        assert_eq!(
+            models[0].system_prompt_placement.as_deref(),
+            Some("instructions")
+        );
+
+        // `use_responses_lite` models take it as a developer message instead.
+        let lite: ModelsResponse = serde_json::from_str(
+            r#"{"models":[{"slug":"gpt-5.6-sol","use_responses_lite":true}]}"#,
+        )
+        .expect("parses");
+        assert_eq!(
+            catalog_descriptor(lite.models.into_iter().next().expect("one model"))
+                .system_prompt_placement
+                .as_deref(),
+            Some("developer")
+        );
 
         // An entry without a window falls back to the default.
         let bare: ModelsResponse =

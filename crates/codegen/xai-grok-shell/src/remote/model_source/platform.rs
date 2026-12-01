@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use xai_grok_login::platform::{Platform, PlatformContext, PlatformCredential, registry};
 use xai_grok_login::{GrokAuth, PlatformId};
+use xai_grok_sampling_types::SystemPromptPlacement;
 
 use crate::auth::GrokComConfig;
 
@@ -145,6 +146,11 @@ impl ModelSource for PlatformCatalogSource {
                 agent_type: descriptor
                     .agent_type
                     .unwrap_or_else(|| self.agent_type.clone()),
+                system_prompt_placement: descriptor
+                    .system_prompt_placement
+                    .as_deref()
+                    .map(SystemPromptPlacement::from_wire)
+                    .unwrap_or_default(),
                 context_window: NonZeroU64::new(
                     descriptor.context_window.unwrap_or(DEFAULT_CONTEXT_WINDOW),
                 )

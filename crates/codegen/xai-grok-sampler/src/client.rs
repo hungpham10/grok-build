@@ -350,6 +350,7 @@ struct ClientDefaults {
     reasoning_summary: Option<xai_grok_sampling_types::ReasoningSummary>,
     extra_response_includes: Vec<String>,
     doom_loop_recovery: Option<xai_grok_sampling_types::DoomLoopRecoveryPolicy>,
+    system_prompt_placement: xai_grok_sampling_types::SystemPromptPlacement,
 }
 
 /// Endpoint URL builder, resolved once at client construction so each request only appends its path.
@@ -657,6 +658,7 @@ impl SamplingClient {
             reasoning_summary: config.reasoning_summary,
             extra_response_includes: config.extra_response_includes,
             doom_loop_recovery: config.doom_loop_recovery,
+            system_prompt_placement: config.system_prompt_placement,
         };
 
         let endpoint = EndpointTemplate::new(&config.base_url, &config.query_params);
@@ -2023,7 +2025,8 @@ impl SamplingClient {
         // The hosted tools travel as raw JSON, spliced in after serialization by `splice_extra_tool_entries`, whose doc explains why each one does
         let extra_tools = xai_grok_sampling_types::extra_tool_entries(&request.hosted_tools);
 
-        let responses_request: rs::CreateResponse = (&request).into();
+        let responses_request: rs::CreateResponse =
+            request.to_create_response(self.defaults.system_prompt_placement);
 
         let mut wrapper = CreateResponseWrapper::new(responses_request);
         wrapper.x_grok_conv_id = x_grok_conv_id;
@@ -2060,7 +2063,8 @@ impl SamplingClient {
         // The hosted tools travel as raw JSON, spliced in by `create_response` via `splice_extra_tool_entries`, whose doc explains why
         let extra_tools = xai_grok_sampling_types::extra_tool_entries(&request.hosted_tools);
 
-        let responses_request: rs::CreateResponse = (&request).into();
+        let responses_request: rs::CreateResponse =
+            request.to_create_response(self.defaults.system_prompt_placement);
 
         let mut wrapper = CreateResponseWrapper::new(responses_request);
         wrapper.x_grok_conv_id = x_grok_conv_id;

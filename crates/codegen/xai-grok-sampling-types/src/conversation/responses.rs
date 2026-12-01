@@ -91,10 +91,20 @@ pub fn response_to_conversation_items(response: rs::Response) -> Vec<Conversatio
 
 impl From<&ConversationRequest> for rs::CreateResponse {
     fn from(req: &ConversationRequest) -> Self {
-        let input = build_responses_input(req);
-        let tools = build_responses_tools(req);
+        req.to_create_response(SystemPromptPlacement::Input)
+    }
+}
 
-        let tool_choice = req.tool_choice.as_ref().map(|tc| match tc {
+impl ConversationRequest {
+    /// Build the Responses API request, rendering the system entries per `placement`.
+    ///
+    /// `From<&ConversationRequest>` keeps the historical [`SystemPromptPlacement::Input`]
+    /// behavior; callers that know the target model pass its configured placement.
+    pub fn to_create_response(&self, placement: SystemPromptPlacement) -> rs::CreateResponse {
+        let (input, instructions) = build_responses_input(self, placement);
+        let tools = build_responses_tools(self);
+
+        let tool_choice = self.tool_choice.as_ref().map(|tc| match tc {
             ConversationToolChoice::Auto => rs::ToolChoiceParam::Mode(rs::ToolChoiceOptions::Auto),
             ConversationToolChoice::None => rs::ToolChoiceParam::Mode(rs::ToolChoiceOptions::None),
             ConversationToolChoice::Required => {
@@ -105,7 +115,7 @@ impl From<&ConversationRequest> for rs::CreateResponse {
             }
         });
 
-        let text = req
+        let text = self
             .json_schema
             .as_ref()
             .map(|schema| rs::ResponseTextParam {
@@ -125,21 +135,21 @@ impl From<&ConversationRequest> for rs::CreateResponse {
             conversation: None,
             include: None,
             input,
-            instructions: None,
-            max_output_tokens: req.max_output_tokens,
+            instructions,
+            max_output_tokens: self.max_output_tokens,
             max_tool_calls: None,
             metadata: None,
-            model: req.model.clone(),
+            model: self.model.clone(),
             parallel_tool_calls: None,
             previous_response_id: None,
             prompt: None,
-            prompt_cache_key: req
+            prompt_cache_key: self
                 .prompt_cache_key
                 .clone()
-                .or_else(|| req.x_grok_conv_id.clone()),
+                .or_else(|| self.x_grok_conv_id.clone()),
             prompt_cache_retention: None,
             reasoning: Some(rs::Reasoning {
-                effort: req.reasoning_effort.map(|e| e.to_responses_api()),
+                effort: self.reasoning_effort.map(|e| e.to_responses_api()),
                 summary: crate::ReasoningSummary::default().to_responses_api(),
             }),
             safety_identifier: None,
@@ -147,25 +157,48 @@ impl From<&ConversationRequest> for rs::CreateResponse {
             store: None,
             stream: None,
             stream_options: None,
-            temperature: req.temperature,
+            temperature: self.temperature,
             text,
             tool_choice,
             tools: if tools.is_empty() { None } else { Some(tools) },
             top_logprobs: None,
-            top_p: req.top_p,
+            top_p: self.top_p,
             truncation: None,
         }
     }
 }
 
 /// Reasoning items stay top-level siblings rather than folding into the assistant, so the input replays the model's original order.
-pub(super) fn build_responses_input(req: &ConversationRequest) -> rs::InputParam {
+///
+/// Returns the input items plus the top-level `instructions` text, which is non-empty only
+/// when `placement` is [`SystemPromptPlacement::Instructions`] and the conversation opens
+/// with system entries.
+pub(super) fn build_responses_input(
+    req: &ConversationRequest,
+    placement: SystemPromptPlacement,
+) -> (rs::InputParam, Option<String>) {
+    let mut instructions = Vec::new();
     let items: Vec<rs::InputItem> = req
         .items
         .iter()
-        .flat_map(conversation_item_to_input_items)
+        .filter_map(|item| match item {
+            // `Instructions` lifts the system entries out of `input` entirely, so they must
+            // not also be rendered as a message.
+            ConversationItem::System(system)
+                if placement == SystemPromptPlacement::Instructions =>
+            {
+                let text = system.content.as_ref();
+                if !text.is_empty() {
+                    instructions.push(text.to_owned());
+                }
+                None
+            }
+            _ => Some(conversation_item_to_input_items(item, placement)),
+        })
+        .flatten()
         .collect();
-    rs::InputParam::Items(items)
+    let instructions = (!instructions.is_empty()).then(|| instructions.join("\n\n"));
+    (rs::InputParam::Items(items), instructions)
 }
 
 /// Inject the `type: "reasoning_text"` discriminator the API requires.
@@ -191,12 +224,24 @@ pub fn patch_reasoning_text_types(body: &mut serde_json::Value) {
     }
 }
 
-fn conversation_item_to_input_items(item: &ConversationItem) -> Vec<rs::InputItem> {
+fn conversation_item_to_input_items(
+    item: &ConversationItem,
+    placement: SystemPromptPlacement,
+) -> Vec<rs::InputItem> {
     match item {
         ConversationItem::System(s) => {
+            // The ChatGPT codex backend rejects `role: "system"` in `input`
+            // (`400: System messages are not allowed`); `Instructions` never reaches this
+            // arm because the caller lifts those entries out.
+            let role = match placement {
+                SystemPromptPlacement::Developer => rs::Role::Developer,
+                SystemPromptPlacement::Input | SystemPromptPlacement::Instructions => {
+                    rs::Role::System
+                }
+            };
             vec![rs::InputItem::EasyMessage(rs::EasyInputMessage {
                 r#type: rs::MessageType::Message,
-                role: rs::Role::System,
+                role,
                 content: rs::EasyInputContent::Text(s.content.as_ref().to_owned()),
             })]
         }

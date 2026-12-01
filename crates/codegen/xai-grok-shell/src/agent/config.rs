@@ -18,7 +18,7 @@ use xai_grok_sampler::{AuthScheme, SamplerConfig};
 use xai_grok_sampling_types::{
     CONTEXT_WINDOWS_META_KEY, CompactionAtTokens, CompactionsRemaining, MODEL_NOTICE_META_KEY,
     ModelNotice, REASONING_EFFORT_META_KEY, REASONING_EFFORTS_META_KEY, ReasoningEffort,
-    ReasoningEffortOption, ReasoningSummary, context_windows_meta_value,
+    ReasoningEffortOption, ReasoningSummary, SystemPromptPlacement, context_windows_meta_value,
     reasoning_effort_meta_value, reasoning_efforts_meta_value,
 };
 use xai_grok_tools::types::compat::{CompatConfig, CompatConfigToml};
@@ -3304,6 +3304,9 @@ fn chatgpt_default_models(endpoints: &EndpointsConfig) -> IndexMap<String, Model
             base_url: defaults.base_url.clone(),
             api_backend: ApiBackend::Responses,
             agent_type: defaults.agent_type.clone(),
+            // Offline fallback only; the fetched catalog refines this per model
+            // (`use_responses_lite` -> developer, otherwise instructions).
+            system_prompt_placement: SystemPromptPlacement::Developer,
             context_window: NonZeroU64::new(400_000).expect("400000 is non-zero"),
             ..Default::default()
         };
@@ -3381,6 +3384,8 @@ struct DefaultModelJson {
     auto_compact_threshold_percent: Option<u8>,
     #[serde(default)]
     system_prompt_label: Option<String>,
+    #[serde(default)]
+    system_prompt_placement: SystemPromptPlacement,
     notice: Option<ModelNotice>,
 }
 fn default_models(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntryConfig> {
@@ -3436,6 +3441,7 @@ fn default_models(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntryCon
                 api_backend: m.api_backend,
                 auth_scheme: None,
                 agent_type: m.agent_type,
+                system_prompt_placement: m.system_prompt_placement,
                 inference_idle_timeout_secs: m.inference_idle_timeout_secs,
                 max_retries: None,
                 rate_limit_retry_threshold: None,
@@ -3556,6 +3562,12 @@ pub struct ModelEntryConfig {
     /// e.g. "grok-build", "codex".
     #[serde(default = "default_agent_type")]
     pub agent_type: String,
+    /// Where this model's Responses request carries the system prompt.
+    /// A per-model wire rule, not a provider rule: the ChatGPT codex backend rejects
+    /// `role: "system"` in `input`, while the xAI Responses API expects it there.
+    /// Defaults to [`SystemPromptPlacement::Input`], the historical behavior.
+    #[serde(default, skip_serializing_if = "is_default_system_prompt_placement")]
+    pub system_prompt_placement: SystemPromptPlacement,
     /// Maximum seconds to wait between SSE chunks during inference streaming. When no chunk is received within this duration, the request fails with a non-retryable `IdleTimeout` error.
     /// This is a per-chunk deadline that resets on every received chunk, NOT a total-turn timeout. Default: 300 seconds (5 minutes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3635,6 +3647,7 @@ impl Default for ModelEntryConfig {
             api_base_url: None,
             use_concise: false,
             agent_type: default_agent_type(),
+            system_prompt_placement: SystemPromptPlacement::default(),
             inference_idle_timeout_secs: None,
             max_retries: None,
             rate_limit_retry_threshold: None,
@@ -3656,6 +3669,10 @@ impl Default for ModelEntryConfig {
 /// Otherwise `skip_serializing_if` starts emitting `[laziness_detector]` blocks for every model in `config.toml`.
 fn is_default_laziness_detector(cfg: &LazinessDetectorPerModelConfig) -> bool {
     cfg == &LazinessDetectorPerModelConfig::default()
+}
+/// Keeps `[model.*]` tables free of a `system_prompt_placement` line unless it differs.
+fn is_default_system_prompt_placement(placement: &SystemPromptPlacement) -> bool {
+    *placement == SystemPromptPlacement::default()
 }
 /// A `[model.foo]` entry from config.toml, parsed directly from raw TOML (bypassing deep merge).
 /// Scalar fields are `Option` so absent means "inherit from defaults/prefetched".
@@ -3704,6 +3721,8 @@ pub struct ConfigModelOverride {
     pub system_prompt_label: Option<String>,
     pub use_concise: Option<bool>,
     pub agent_type: Option<String>,
+    /// Per-model system-prompt placement override from `[model.<id>]`.
+    pub system_prompt_placement: Option<SystemPromptPlacement>,
     pub inference_idle_timeout_secs: Option<u64>,
     pub max_retries: Option<u32>,
     pub rate_limit_retry_threshold: Option<u32>,
@@ -3801,6 +3820,9 @@ impl ConfigModelOverride {
         }
         if let Some(ref at) = self.agent_type {
             entry.info.agent_type.clone_from(at);
+        }
+        if let Some(placement) = self.system_prompt_placement {
+            entry.info.system_prompt_placement = placement;
         }
         if self.inference_idle_timeout_secs.is_some() {
             entry.info.inference_idle_timeout_secs = self.inference_idle_timeout_secs;
@@ -3920,6 +3942,9 @@ pub struct ModelInfo {
     /// Always has a value; defaults to `"grok-build-plan"` when the server or user config doesn't specify one.
     #[serde(default = "default_agent_type")]
     pub agent_type: String,
+    /// Where this model's Responses request carries the system prompt (see `ModelEntryConfig`).
+    #[serde(default)]
+    pub system_prompt_placement: SystemPromptPlacement,
     /// Per-chunk idle timeout for inference streaming (see `ModelEntryConfig`).
     pub inference_idle_timeout_secs: Option<u64>,
     pub max_retries: Option<u32>,
@@ -4003,6 +4028,7 @@ impl ModelInfo {
             system_prompt_label: None,
             use_concise: false,
             agent_type: default_agent_type(),
+            system_prompt_placement: SystemPromptPlacement::default(),
             inference_idle_timeout_secs: None,
             max_retries: None,
             rate_limit_retry_threshold: None,
@@ -4050,6 +4076,7 @@ impl ModelInfo {
             system_prompt_label: entry.system_prompt_label.clone(),
             use_concise: entry.use_concise,
             agent_type: entry.agent_type.clone(),
+            system_prompt_placement: entry.system_prompt_placement,
             inference_idle_timeout_secs: entry.inference_idle_timeout_secs,
             max_retries: entry.max_retries,
             rate_limit_retry_threshold: entry.rate_limit_retry_threshold,
@@ -4811,6 +4838,7 @@ pub(crate) fn resolve_aux_model_sampling_config(
                 system_prompt_label: None,
                 use_concise: false,
                 agent_type: default_agent_type(),
+                system_prompt_placement: Default::default(),
                 inference_idle_timeout_secs: None,
                 max_retries: None,
                 rate_limit_retry_threshold: None,
@@ -5007,6 +5035,7 @@ pub(crate) fn sampling_config_for_model(
         doom_loop_recovery: None,
         header_injector: None,
         platform_auth,
+        system_prompt_placement: info.system_prompt_placement,
     }
 }
 /// The background token refresher for a non-xAI platform, or `None` for xAI.
@@ -5078,6 +5107,7 @@ fn resolve_hidden_default_web_search_sampling_config(
             system_prompt_label: None,
             use_concise: false,
             agent_type: default_agent_type(),
+            system_prompt_placement: Default::default(),
             inference_idle_timeout_secs: None,
             max_retries: None,
             rate_limit_retry_threshold: None,

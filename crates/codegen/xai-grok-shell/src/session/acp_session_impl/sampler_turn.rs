@@ -742,6 +742,10 @@ impl SessionActor {
             &cfg.base_url,
         );
         let request_compression = crate::util::config::request_compression_for_url(&cfg.base_url);
+        // Resolve before `cfg.model` is moved into the request.
+        let system_prompt_placement = self
+            .models_manager
+            .model_system_prompt_placement(cfg.model.as_str());
         SamplingConfig {
             api_key,
             base_url: cfg.base_url,
@@ -798,6 +802,7 @@ impl SessionActor {
             doom_loop_recovery: self.doom_loop_recovery,
             header_injector: Some(std::sync::Arc::new(TraceContextInjector)),
             platform_auth: false,
+            system_prompt_placement,
         }
     }
 
