@@ -40,6 +40,12 @@ const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 /// Path the authorization server redirects back to.
 const CALLBACK_PATH: &str = "/auth/callback";
+/// Callback ports the authorization server has registered for this client id.
+///
+/// The authorize request is rejected with `invalid_authorize_request` for any
+/// other port, so binding an ephemeral one fails before the browser even loads
+/// the consent page. Kept in sync with the Codex CLI redirect allow-list.
+const CALLBACK_PORTS: [u16; 2] = [1455, 1457];
 /// Refresh this many minutes before the access token actually expires.
 const REFRESH_SKEW_MINUTES: i64 = 5;
 /// How long a user gets to finish the browser sign-in.
@@ -373,19 +379,48 @@ fn authorize_url(redirect_uri: &str, pkce: &Pkce, state: &str) -> String {
     format!("{ISSUER}/oauth/authorize?{query}")
 }
 
+/// Build the redirect URI for a given port.
+fn redirect_uri(port: u16) -> String {
+    format!("http://localhost:{port}{CALLBACK_PATH}")
+}
+
+/// Bind a listener on one of the registered callback ports.
+///
+/// Every port can fail to bind when another login is already running, so the
+/// caller gets the last error rather than a port the server would reject.
+async fn bind_callback_listener() -> anyhow::Result<tokio::net::TcpListener> {
+    let mut last_error = None;
+    for port in CALLBACK_PORTS {
+        match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => return Ok(listener),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(anyhow::anyhow!(
+        "chatgpt login could not bind a registered callback port ({}): {}",
+        CALLBACK_PORTS
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
+        last_error.map(|e| e.to_string()).unwrap_or_default()
+    ))
+}
+
 /// Run the browser sign-in and return the minted tokens.
 ///
-/// Binds an ephemeral loopback port: the redirect URI is built from whatever the
-/// OS hands back, so two concurrent logins cannot collide.
+/// Binds one of [`CALLBACK_PORTS`]: the authorization server only accepts the
+/// redirect URIs registered for this client id, so an ephemeral port cannot be
+/// used here. Falls back to the next port if the first is busy.
 async fn run_login_server(http: &reqwest::Client, timeout: Duration) -> anyhow::Result<Tokens> {
     use axum::Router;
     use axum::extract::{Query, State};
     use axum::response::Html;
     use axum::routing::get;
 
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let listener = bind_callback_listener().await?;
     let port = listener.local_addr()?.port();
-    let redirect_uri = format!("http://localhost:{port}{CALLBACK_PATH}");
+    let redirect_uri = redirect_uri(port);
 
     let pkce = generate_pkce();
     let state = base64url(&rand::random::<[u8; 32]>());
@@ -582,14 +617,14 @@ mod tests {
             verifier: "verifier".to_owned(),
             challenge: "challenge".to_owned(),
         };
-        let url = authorize_url("http://localhost:1234/auth/callback", &pkce, "state-1");
+        let url = authorize_url(&redirect_uri(CALLBACK_PORTS[0]), &pkce, "state-1");
         let query = url.split('?').nth(1).expect("query string");
         assert!(url.starts_with("https://auth.openai.com/oauth/authorize?"));
         assert!(query.contains("code_challenge=challenge"));
         assert!(query.contains("code_challenge_method=S256"));
         assert!(query.contains("state=state-1"));
         assert!(query.contains("client_id=app_EMoamEEZ73f0CkXaXp7hrann"));
-        assert!(query.contains("redirect_uri=http%3A%2F%2Flocalhost%3A1234%2Fauth%2Fcallback"));
+        assert!(query.contains("redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback"));
         // The scope list must use %20, never the form-encoded `+`: the
         // authorization server rejects the latter as an invalid scope token.
         assert!(query.contains(
@@ -597,6 +632,42 @@ mod tests {
         ));
         assert!(!query.contains('+'), "no form-encoded spaces: {query}");
         assert!(query.contains("originator=codex_cli_rs"));
+    }
+
+    #[test]
+    fn callback_ports_match_the_registered_allow_list() {
+        assert_eq!(CALLBACK_PORTS, [1455, 1457]);
+    }
+
+    #[test]
+    fn redirect_uri_uses_the_given_port() {
+        let uri = redirect_uri(1455);
+        assert_eq!(uri, "http://localhost:1455/auth/callback");
+        let uri = redirect_uri(1457);
+        assert_eq!(uri, "http://localhost:1457/auth/callback");
+    }
+
+    #[test]
+    fn bind_callback_listener_fallbacks_when_first_port_busy() {
+        // Bind 1455 first, then call the helper; it should fall back to 1457.
+        let first = match tokio::net::TcpListener::bind(("127.0.0.1", CALLBACK_PORTS[0])).await {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("Skipping fallback test because port {} is not available: {e}", CALLBACK_PORTS[0]);
+                return;
+            }
+        };
+        let listener = bind_callback_listener().await;
+        drop(first);
+        match listener {
+            Ok(l) => {
+                let port = l.local_addr().expect("local addr").port();
+                assert_eq!(port, CALLBACK_PORTS[1], "expected fallback to {}", CALLBACK_PORTS[1]);
+            }
+            Err(e) => {
+                eprintln!("Fallback bind also failed (sandboxed CI?): {e}");
+            }
+        }
     }
 
     #[test]

@@ -47,7 +47,7 @@ To sign out, run `grok logout`. It takes no flags and clears your cached credent
 grok login --platform chatgpt
 ```
 
-This runs a browser PKCE sign-in against OpenAI, stores the tokens in `~/.grok/credentials/chatgpt.json` (owner-only), and refreshes them automatically before a request would outlive the cached access token. Sign out with `grok logout --platform chatgpt`.
+This runs a browser PKCE sign-in against OpenAI on local port **1455** (falling back to **1457** if 1455 is busy), because those are the redirect ports registered for the public client id. It stores the tokens in `~/.grok/credentials/chatgpt.json` (owner-only), and refreshes them automatically before a request would outlive the cached access token. Sign out with `grok logout --platform chatgpt`.
 
 Select a ChatGPT model to use it — the built-in `gpt-5.1-codex` and `gpt-5-codex` entries appear in the picker once you are signed in:
 
