@@ -48,6 +48,8 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const REFRESH_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default agent profile, matching `platform::grok`.
 const AGENT_TYPE: &str = "grok-build-plan";
+/// Client identity the authorization server expects on the authorize request.
+const ORIGINATOR: &str = "codex_cli_rs";
 
 pub struct ChatGptPlatform;
 
@@ -342,21 +344,32 @@ fn generate_pkce() -> Pkce {
 }
 
 /// The browser-facing authorization URL.
+///
+/// The parameter set and the `%20` encoding are deliberate: the authorization
+/// server rejects a scope list whose spaces arrive as `+` (the
+/// `application/x-www-form-urlencoded` spelling), so this mirrors the reference
+/// implementation's `urlencoding::encode` rather than using a form serializer.
 fn authorize_url(redirect_uri: &str, pkce: &Pkce, state: &str) -> String {
     let query = [
         ("response_type", "code"),
         ("client_id", CLIENT_ID),
         ("redirect_uri", redirect_uri),
-        ("scope", "openid profile email offline_access"),
+        (
+            "scope",
+            "openid profile email offline_access api.connectors.read api.connectors.invoke",
+        ),
         ("code_challenge", pkce.challenge.as_str()),
         ("code_challenge_method", "S256"),
         ("id_token_add_organizations", "true"),
         ("codex_cli_simplified_flow", "true"),
         ("state", state),
+        ("originator", ORIGINATOR),
     ];
-    let query = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(query)
-        .finish();
+    let query = query
+        .into_iter()
+        .map(|(key, value)| format!("{key}={}", urlencoding::encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
     format!("{ISSUER}/oauth/authorize?{query}")
 }
 
@@ -375,7 +388,7 @@ async fn run_login_server(http: &reqwest::Client, timeout: Duration) -> anyhow::
     let redirect_uri = format!("http://localhost:{port}{CALLBACK_PATH}");
 
     let pkce = generate_pkce();
-    let state = base64url(&rand::random::<[u8; 16]>());
+    let state = base64url(&rand::random::<[u8; 32]>());
     let url = authorize_url(&redirect_uri, &pkce, &state);
 
     println!("Open this URL to sign in with ChatGPT:\n\n{url}\n");
@@ -391,13 +404,22 @@ async fn run_login_server(http: &reqwest::Client, timeout: Duration) -> anyhow::
         Query(params): Query<HashMap<String, String>>,
     ) -> Html<&'static str> {
         let state_ok = params.get("state") == Some(&shared.state);
-        let outcome = match params.get("code") {
-            Some(code) if state_ok && !code.is_empty() => Ok(code.clone()),
-            _ => Err(if state_ok {
-                "missing authorization code".to_owned()
-            } else {
-                "state mismatch".to_owned()
-            }),
+        let outcome = if !state_ok {
+            Err("state mismatch".to_owned())
+        } else if let Some(error) = params.get("error").filter(|e| !e.is_empty()) {
+            // The authorization server reports a denied or failed sign-in here
+            // instead of returning a code; surface its own wording.
+            Err(
+                match params.get("error_description").filter(|d| !d.is_empty()) {
+                    Some(description) => format!("{error}: {description}"),
+                    None => error.clone(),
+                },
+            )
+        } else {
+            match params.get("code") {
+                Some(code) if !code.is_empty() => Ok(code.clone()),
+                _ => Err("missing authorization code".to_owned()),
+            }
         };
         let accepted = outcome.is_ok();
         if let Ok(mut slot) = shared.sender.lock()
@@ -561,12 +583,20 @@ mod tests {
             challenge: "challenge".to_owned(),
         };
         let url = authorize_url("http://localhost:1234/auth/callback", &pkce, "state-1");
+        let query = url.split('?').nth(1).expect("query string");
         assert!(url.starts_with("https://auth.openai.com/oauth/authorize?"));
-        assert!(url.contains("code_challenge=challenge"));
-        assert!(url.contains("code_challenge_method=S256"));
-        assert!(url.contains("state=state-1"));
-        assert!(url.contains("client_id=app_EMoamEEZ73f0CkXaXp7hrann"));
-        assert!(url.contains("redirect_uri=http%3A%2F%2Flocalhost%3A1234%2Fauth%2Fcallback"));
+        assert!(query.contains("code_challenge=challenge"));
+        assert!(query.contains("code_challenge_method=S256"));
+        assert!(query.contains("state=state-1"));
+        assert!(query.contains("client_id=app_EMoamEEZ73f0CkXaXp7hrann"));
+        assert!(query.contains("redirect_uri=http%3A%2F%2Flocalhost%3A1234%2Fauth%2Fcallback"));
+        // The scope list must use %20, never the form-encoded `+`: the
+        // authorization server rejects the latter as an invalid scope token.
+        assert!(query.contains(
+            "scope=openid%20profile%20email%20offline_access%20api.connectors.read%20api.connectors.invoke"
+        ));
+        assert!(!query.contains('+'), "no form-encoded spaces: {query}");
+        assert!(query.contains("originator=codex_cli_rs"));
     }
 
     #[test]
