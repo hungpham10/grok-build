@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | open |
+| Status | mitigated — terminal payload risk still open |
 | Severity | high — every ChatGPT turn failed |
 | Area | `xai-grok-sampler` (SSE decode), `xai-grok-sampling-types` |
 | Surfaced by | ChatGPT backend support, see [09](../09-chatgpt-backend.md) |
@@ -64,6 +64,11 @@ swallowing those would degrade into the generic
 `No ResponseCompleted or ResponseIncomplete event received`
 (`crates/codegen/xai-grok-sampler/src/stream/responses.rs:598`) and could hide
 truncated tool arguments.
+
+Landed in `deserialize_response_event`
+(`crates/codegen/xai-grok-sampler/src/client.rs:93`); `is_unknown_event_type`
+matches the serde `unknown variant` message against the frame's `type`, so only
+the tag is skipped and a broken body still errors.
 
 `error` frames stay fatal: `try_parse_stream_error`
 (`crates/codegen/xai-grok-sampling-types/src/error.rs:727`) runs before the typed

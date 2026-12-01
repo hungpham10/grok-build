@@ -90,14 +90,31 @@ impl GrokRequestHeaders<'_> {
 }
 
 /// Deserialize a Responses SSE event, stripping unknown tools and rewriting terminal `total_tokens` from `context_details`.
-pub(crate) fn deserialize_response_event(data: &str) -> Result<rs::ResponseStreamEvent> {
+///
+/// Returns `Ok(None)` when the event `type` is not a variant of the bundled enum. That is an
+/// extension event the backend added (today `response.metadata`), not a broken payload: treating
+/// it as fatal aborted every ChatGPT turn mid-stream. Codex does the same, returning `Ok(None)`
+/// for unhandled kinds in `process_responses_event`. See the tech-debt note at
+/// `crates/codegen/xai-grok-pager/docs/architectures/techdebt/01-responses-stream-unknown-events.md`.
+pub(crate) fn deserialize_response_event(data: &str) -> Result<Option<rs::ResponseStreamEvent>> {
     let mut event = match serde_json::from_str::<rs::ResponseStreamEvent>(data) {
         Ok(event) => event,
         Err(first_err) => {
-            // Try sanitizing: parse as Value, strip unknown tools, retry.
             if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(data) {
-                // Strip tools that async_openai's rs::Tool can't deserialize (e.g., xAI-specific "x_search")
-                // Instead of maintaining a hardcoded allowlist, try deserializing each tool entry; if it fails, drop it
+                // Skip a type the local enum does not know (TD-01). Only the tag is checked:
+                // a known event with a broken body must still fail, otherwise a truncated
+                // tool call could pass unnoticed.
+                if let Some(kind) = value.get("type").and_then(serde_json::Value::as_str)
+                    && is_unknown_event_type(&first_err, kind)
+                {
+                    tracing::debug!(
+                        event_type = kind,
+                        "skipping responses event the local enum does not know"
+                    );
+                    return Ok(None);
+                }
+                // Try sanitizing: strip tools async_openai's rs::Tool can't deserialize
+                // (e.g., xAI-specific "x_search") and retry.
                 if let Some(tools) = value
                     .pointer_mut("/response/tools")
                     .and_then(|v| v.as_array_mut())
@@ -106,7 +123,7 @@ pub(crate) fn deserialize_response_event(data: &str) -> Result<rs::ResponseStrea
                 }
                 if let Ok(mut event) = serde_json::from_value::<rs::ResponseStreamEvent>(value) {
                     apply_terminal_event_overrides(&mut event, data);
-                    return Ok(event);
+                    return Ok(Some(event));
                 }
             }
             tracing::error!(
@@ -118,7 +135,23 @@ pub(crate) fn deserialize_response_event(data: &str) -> Result<rs::ResponseStrea
         }
     };
     apply_terminal_event_overrides(&mut event, data);
-    Ok(event)
+    Ok(Some(event))
+}
+
+/// Whether `err` is serde rejecting the event `type` as an unknown variant.
+///
+/// The bundled `async-openai` enum is closed (`#[serde(tag = "type")]`, no catch-all), so a new
+/// server-side event cannot decode. Matching the variant name keeps this narrow: a known event
+/// with a malformed body stays fatal (TD-01).
+fn is_unknown_event_type(err: &serde_json::Error, kind: &str) -> bool {
+    let message = err.to_string();
+    let Some(rest) = message.strip_prefix("unknown variant `") else {
+        return false;
+    };
+    let Some((variant, _)) = rest.split_once('`') else {
+        return false;
+    };
+    variant == kind
 }
 
 /// On `response.completed` / `response.incomplete`, rewrite `usage.total_tokens` to the live context length from `context_details`.
@@ -1596,7 +1629,13 @@ impl SamplingClient {
                         } else if let Some(stream_error) = try_parse_stream_error(data) {
                             Some(Some(Err(stream_error)))
                         } else {
-                            Some(Some(deserialize_response_event(data)))
+                            // `Ok(None)` = an event type the local enum does not know;
+                            // drop it and keep the stream alive (TD-01).
+                            match deserialize_response_event(data) {
+                                Ok(Some(event)) => Some(Some(Ok(event))),
+                                Ok(None) => Some(None),
+                                Err(err) => Some(Some(Err(err))),
+                            }
                         }
                     }
                     Err(e) => {
@@ -3330,7 +3369,9 @@ mod tests {
                 }
             }
         }"#;
-        let event = deserialize_response_event(sse).expect("parse");
+        let event = deserialize_response_event(sse)
+            .expect("parse")
+            .expect("known event");
         let rs::ResponseStreamEvent::ResponseCompleted(e) = event else {
             panic!("expected ResponseCompleted");
         };
@@ -3367,7 +3408,9 @@ mod tests {
             )
         };
 
-        let event = deserialize_response_event(&make(78)).expect("parse");
+        let event = deserialize_response_event(&make(78))
+            .expect("parse")
+            .expect("known event");
         let rs::ResponseStreamEvent::ResponseCompleted(e) = event else {
             panic!("expected ResponseCompleted");
         };
@@ -3381,7 +3424,9 @@ mod tests {
         );
 
         // The REST mapper backfills 0 for unbilled requests: no stash.
-        let event = deserialize_response_event(&make(0)).expect("parse");
+        let event = deserialize_response_event(&make(0))
+            .expect("parse")
+            .expect("known event");
         let rs::ResponseStreamEvent::ResponseCompleted(e) = event else {
             panic!("expected ResponseCompleted");
         };
@@ -3411,7 +3456,9 @@ mod tests {
                 }
             }
         }"#;
-        let event = deserialize_response_event(sse).expect("parse");
+        let event = deserialize_response_event(sse)
+            .expect("parse")
+            .expect("known event");
         let rs::ResponseStreamEvent::ResponseCompleted(e) = event else {
             panic!("expected ResponseCompleted");
         };
@@ -3445,7 +3492,9 @@ mod tests {
                 }
             }
         }"#;
-        let event = deserialize_response_event(sse).expect("parse");
+        let event = deserialize_response_event(sse)
+            .expect("parse")
+            .expect("known event");
         let rs::ResponseStreamEvent::ResponseCompleted(e) = event else {
             panic!("expected ResponseCompleted");
         };
@@ -3465,11 +3514,42 @@ mod tests {
             "delta": "hello",
             "logprobs": []
         }"#;
-        let event = deserialize_response_event(sse).expect("non-terminal event parses");
+        let event = deserialize_response_event(sse)
+            .expect("non-terminal event parses")
+            .expect("known event");
         assert!(matches!(
             event,
             rs::ResponseStreamEvent::ResponseOutputTextDelta(_)
         ));
+    }
+
+    /// `response.metadata` is an extension event Codex emits for turn state, verifications,
+    /// moderation and safety buffering. The bundled enum cannot decode it, so it is skipped
+    /// instead of failing the stream (TD-01).
+    #[test]
+    fn deserialize_response_event_skips_unknown_event_types() {
+        let sse = r#"{
+            "type": "response.metadata",
+            "sequence_number": 1,
+            "response_id": "resp_1",
+            "metadata": { "openai_verification_recommendation": ["trusted_access_for_cyber"] }
+        }"#;
+        assert!(deserialize_response_event(sse).expect("parse").is_none());
+    }
+
+    /// Any type the enum does not know is skipped, not only today's `response.metadata`.
+    #[test]
+    fn deserialize_response_event_skips_future_event_types() {
+        let sse = r#"{ "type": "response.something_added_upstream", "sequence_number": 2 }"#;
+        assert!(deserialize_response_event(sse).expect("parse").is_none());
+    }
+
+    /// A known event with a broken body still fails: dropping it silently could hide a
+    /// truncated tool call or an unfinished turn.
+    #[test]
+    fn deserialize_response_event_keeps_malformed_known_event_fatal() {
+        let sse = r#"{ "type": "response.completed", "response": { "id": 42 } }"#;
+        assert!(deserialize_response_event(sse).is_err());
     }
 
     /// A request as the builder emits it: `reasoning.summary` already set to the built-in default.

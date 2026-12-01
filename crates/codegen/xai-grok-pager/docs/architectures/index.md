@@ -36,7 +36,7 @@ numbers above; every entry states its resolution criteria.
 
 | ID | Entry | Severity | Status |
 |---|---|---|---|
-| TD-01 | [Unknown Responses SSE events are fatal](techdebt/01-responses-stream-unknown-events.md) | high | open |
+| TD-01 | [Unknown Responses SSE events are fatal](techdebt/01-responses-stream-unknown-events.md) | high | mitigated |
 
 ## Conventions
 
