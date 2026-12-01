@@ -653,7 +653,10 @@ mod tests {
         let first = match tokio::net::TcpListener::bind(("127.0.0.1", CALLBACK_PORTS[0])).await {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("Skipping fallback test because port {} is not available: {e}", CALLBACK_PORTS[0]);
+                eprintln!(
+                    "Skipping fallback test because port {} is not available: {e}",
+                    CALLBACK_PORTS[0]
+                );
                 return;
             }
         };
@@ -662,7 +665,11 @@ mod tests {
         match listener {
             Ok(l) => {
                 let port = l.local_addr().expect("local addr").port();
-                assert_eq!(port, CALLBACK_PORTS[1], "expected fallback to {}", CALLBACK_PORTS[1]);
+                assert_eq!(
+                    port, CALLBACK_PORTS[1],
+                    "expected fallback to {}",
+                    CALLBACK_PORTS[1]
+                );
             }
             Err(e) => {
                 eprintln!("Fallback bind also failed (sandboxed CI?): {e}");
