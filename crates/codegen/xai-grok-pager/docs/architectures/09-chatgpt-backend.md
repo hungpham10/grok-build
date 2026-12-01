@@ -278,6 +278,11 @@ second, reasoning items cannot be replayed across turns.
 
 Streaming is SSE (`text/event-stream`); the terminal event carries `usage`.
 
+The stream carries extension events the bundled `async-openai` enum does not
+know (`response.metadata` today, and whatever the backend adds next). They are
+skipped, not fatal; treating an unknown `type` as an error aborted every ChatGPT
+turn mid-stream — see [TD-01](techdebt/01-responses-stream-unknown-events.md).
+
 ## 6. Where this lives in `grok`
 
 ### 6.1 Crates
@@ -400,6 +405,8 @@ field is a property of the model object, never of the `platform` id.
 5. `cache_origin` is the `/models` endpoint.
 6. Placement: `use_responses_lite` maps to `developer`, otherwise
    `instructions`.
+7. SSE decode: an event `type` the local enum does not know is skipped; a
+   malformed known event still fails.
 
 `xai-grok-sampling-types` covers the rendering: `input` keeps the system role,
 `developer` rewrites it, `instructions` lifts the text out of `input` and joins
@@ -427,3 +434,9 @@ A retired-slug 400 is surfaced verbatim — no retry, no silent substitution.
   implemented; if the backend enforces the tool half, a lite model needs that
   follow-up. The flag is already read from `/models`, so it can be persisted
   per model without a protocol change.
+- **Unknown SSE events.** An unknown `type` is skipped and a known-but-malformed
+  event still fails, but the bundled `rs::Response` remains strict for a lean
+  `response.completed`. See [TD-01](techdebt/01-responses-stream-unknown-events.md).
+- **Metadata payload.** `response.metadata` is ignored. Codex uses it for turn
+  state (remote compaction), moderation and safety buffering; none of that is
+  wired up here. See [TD-01](techdebt/01-responses-stream-unknown-events.md).

@@ -29,6 +29,15 @@ way: event → action → reducer → state → view.
 | 08 | [Extension guide](08-extension-guide.md) | done | Keybindings, views, config keys, notifications, docs |
 | 09 | [ChatGPT backend](09-chatgpt-backend.md) | done | ChatGPT login, model discovery, inference against the codex backend |
 
+## Tech debt
+
+Deliberate gaps and deferred mitigations. Ids are independent from the document
+numbers above; every entry states its resolution criteria.
+
+| ID | Entry | Severity | Status |
+|---|---|---|---|
+| TD-01 | [Unknown Responses SSE events are fatal](techdebt/01-responses-stream-unknown-events.md) | high | open |
+
 ## Conventions
 
 - One document per layer or concern; keep the number stable.
@@ -44,3 +53,5 @@ way: event → action → reducer → state → view.
 
 09 is cross-crate: it spans `xai-grok-login`, `xai-grok-shell` and
 `xai-grok-sampler`, so read it after 07 (auth) and 08 (extension points).
+
+Tech debt entries are read on demand; TD-01 accompanies 09.
