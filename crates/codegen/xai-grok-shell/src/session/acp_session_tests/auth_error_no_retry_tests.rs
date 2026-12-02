@@ -1970,7 +1970,7 @@ async fn reconstruct_full_config_platform_model_keeps_platform_credential() {
             );
             let mut models = indexmap::IndexMap::new();
             models.insert("gpt-6-luna".to_string(), entry);
-            actor.models_manager = crate::agent::remote_config::manager::ModelsManager::new(
+            actor.models_manager = crate::agent::remote_config::ModelsManager::new(
                 None,
                 models,
                 acp::ModelId::new("gpt-6-luna"),
