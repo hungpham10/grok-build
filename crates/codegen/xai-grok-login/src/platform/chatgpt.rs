@@ -191,14 +191,29 @@ struct Tokens {
 }
 
 /// The subset of `id_token` claims this platform forwards.
+///
+/// Current tokens nest the ChatGPT identity under the namespaced
+/// `"https://api.openai.com/auth"` claim; the top-level fields are kept as a
+/// fallback for older tokens that still carry them at the root.
 #[derive(Debug, Default, Deserialize)]
 struct IdTokenClaims {
     #[serde(default)]
     email: Option<String>,
+    #[serde(default, rename = "https://api.openai.com/auth")]
+    auth: Option<ChatGptAuthClaims>,
     #[serde(default)]
     chatgpt_plan_type: Option<String>,
     #[serde(default)]
     chatgpt_account_id: Option<String>,
+}
+
+/// The nested `https://api.openai.com/auth` claim body.
+#[derive(Debug, Default, Deserialize)]
+struct ChatGptAuthClaims {
+    #[serde(default)]
+    chatgpt_account_id: Option<String>,
+    #[serde(default)]
+    chatgpt_plan_type: Option<String>,
 }
 
 /// Parsed token material plus the neutral credential callers consume.
@@ -238,9 +253,11 @@ impl ChatGptPlatform {
             return None;
         }
         let claims: IdTokenClaims = decode_claims(&tokens.id_token).unwrap_or_default();
+        let auth = claims.auth.as_ref();
         let account_id = tokens
             .account_id
             .clone()
+            .or_else(|| auth.and_then(|a| a.chatgpt_account_id.clone()))
             .or(claims.chatgpt_account_id)
             .filter(|id| !id.is_empty());
         let mut fields = BTreeMap::new();
@@ -250,7 +267,11 @@ impl ChatGptPlatform {
         if let Some(email) = claims.email.filter(|e| !e.is_empty()) {
             fields.insert("email".to_owned(), email);
         }
-        if let Some(plan) = claims.chatgpt_plan_type.filter(|p| !p.is_empty()) {
+        if let Some(plan) = auth
+            .and_then(|a| a.chatgpt_plan_type.clone())
+            .or(claims.chatgpt_plan_type)
+            .filter(|p| !p.is_empty())
+        {
             fields.insert("plan".to_owned(), plan);
         }
         Some(StoredCredential {
@@ -883,6 +904,50 @@ mod tests {
         );
         assert_eq!(credential_field(&stored.credential, "plan"), Some("plus"));
         assert_eq!(stored.credential.access_token, "access-1");
+    }
+
+    #[test]
+    fn id_token_nested_auth_claim_is_parsed() {
+        let id = jwt(
+            r#"{"email":"dev@example.com","https://api.openai.com/auth":{"chatgpt_account_id":"acc-123","chatgpt_plan_type":"free"}}"#,
+        );
+        let stored = ChatGptPlatform::stored(AuthJson {
+            tokens: Some(tokens("access-1", &id)),
+            last_refresh: None,
+        })
+        .expect("credential");
+        assert_eq!(
+            credential_field(&stored.credential, "account_id"),
+            Some("acc-123")
+        );
+        assert_eq!(credential_field(&stored.credential, "plan"), Some("free"));
+    }
+
+    #[test]
+    fn id_token_without_auth_claim_yields_none() {
+        let id = jwt(r#"{"email":"dev@example.com","exp":1700000000}"#);
+        let stored = ChatGptPlatform::stored(AuthJson {
+            tokens: Some(tokens("access-1", &id)),
+            last_refresh: None,
+        })
+        .expect("credential");
+        assert_eq!(credential_field(&stored.credential, "account_id"), None);
+        assert_eq!(credential_field(&stored.credential, "plan"), None);
+    }
+
+    #[test]
+    fn id_token_top_level_legacy_claim_still_works() {
+        let id = jwt(r#"{"chatgpt_plan_type":"plus","chatgpt_account_id":"acc_legacy"}"#);
+        let stored = ChatGptPlatform::stored(AuthJson {
+            tokens: Some(tokens("access-1", &id)),
+            last_refresh: None,
+        })
+        .expect("credential");
+        assert_eq!(
+            credential_field(&stored.credential, "account_id"),
+            Some("acc_legacy")
+        );
+        assert_eq!(credential_field(&stored.credential, "plan"), Some("plus"));
     }
 
     #[test]
