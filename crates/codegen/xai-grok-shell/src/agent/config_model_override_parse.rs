@@ -716,6 +716,8 @@ mod tests {
     fn fully_populated_override() -> ConfigModelOverride {
         ConfigModelOverride {
             model: Some("m".into()),
+            platform: None,
+            system_prompt_placement: Default::default(),
             model_family: None,
             base_url: Some("https://example.com".into()),
             mtls_cert_dir: Some("/run/model-identity".into()),

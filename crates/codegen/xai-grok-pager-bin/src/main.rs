@@ -50,6 +50,21 @@ use xai_grok_telemetry::process_info::{
     Entrypoint, Interactivity, ProcessIdentity, ReleaseChannel, set_identity, set_release_channel,
 };
 mod agent_command;
+/// Resolve `grok login --platform <id>` to a compiled-in platform.
+///
+/// An unknown id is a usage error that lists what this build knows about, so a
+/// typo does not silently fall back to the xAI login.
+fn resolve_login_platform(id: Option<&str>) -> Result<&'static dyn xai_grok_login::Platform> {
+    let default = xai_grok_login::platform::GROK;
+    let id = id.unwrap_or(default);
+    xai_grok_login::registry::get(id).ok_or_else(|| {
+        anyhow::anyhow!(
+            "unknown login platform `{id}`; expected one of: {}",
+            xai_grok_login::registry::ids().join(", ")
+        )
+    })
+}
+
 fn process_identity(command: Option<&Command>, is_interactive: bool) -> Option<ProcessIdentity> {
     use xai_grok_telemetry::process_info::LeaderMode::Standalone;
     let (entrypoint, interactivity) = match command {
@@ -60,7 +75,7 @@ fn process_identity(command: Option<&Command>, is_interactive: bool) -> Option<P
             Command::Inspect { .. }
             | Command::Doctor(_)
             | Command::Leader(_)
-            | Command::Logout
+            | Command::Logout { .. }
             | Command::Mcp(_)
             | Command::Plugin(_)
             | Command::Memory(_)
@@ -100,7 +115,7 @@ fn command_needs_pre_sandbox_policy_heal(command: Option<&Command>) -> bool {
             Command::Inspect { .. }
             | Command::Doctor(_)
             | Command::Leader(_)
-            | Command::Logout
+            | Command::Logout { .. }
             | Command::Login { .. }
             | Command::Mcp(_)
             | Command::Plugin(_)
@@ -2384,32 +2399,68 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 oauth,
                 device_auth,
                 devbox,
+                platform,
             } => {
                 init_tracing_simple("cli");
                 let _otel_guard = xai_grok_telemetry::otel_layer::otel_guard();
                 let config = xai_grok_shell::config::load_agent_config_disk_only()
                     .map_err(|e| anyhow::anyhow!("Failed to create agent config: {e}"))?;
-                let authenticated = xai_grok_login::run_cli_login(
-                    config.grok_com_config.clone(),
-                    config.login_device_flow,
-                    config.endpoints.proxy_url(),
-                    oauth,
-                    device_auth,
-                    devbox,
-                    |auth_manager| {
-                        xai_grok_shell::agent::init::update_telemetry_config(&config, auth_manager)
-                    },
-                )
-                .await?;
-                xai_grok_shell::agent::init::apply_post_login_config(authenticated).await?;
+                let platform = resolve_login_platform(platform.as_deref())?;
+                if platform.id() == xai_grok_login::platform::GROK {
+                    let authenticated = xai_grok_login::run_cli_login(
+                        config.grok_com_config.clone(),
+                        config.login_device_flow,
+                        config.endpoints.proxy_url(),
+                        oauth,
+                        device_auth,
+                        devbox,
+                        |auth_manager| {
+                            xai_grok_shell::agent::init::update_telemetry_config(
+                                &config,
+                                auth_manager,
+                            )
+                        },
+                    )
+                    .await?;
+                    xai_grok_shell::agent::init::apply_post_login_config(authenticated).await?;
+                } else {
+                    let credential = xai_grok_login::run_platform_login(
+                        platform,
+                        config.grok_com_config.clone(),
+                        &config.endpoints,
+                        &xai_grok_pager::client_identity::PAGER_CLIENT_VERSION,
+                        config.login_device_flow,
+                        oauth,
+                        device_auth,
+                        devbox,
+                        Some(&|auth_manager| {
+                            xai_grok_shell::agent::init::update_telemetry_config(
+                                &config,
+                                auth_manager,
+                            )
+                        }),
+                    )
+                    .await?;
+                    println!(
+                        "Logged in to {} as {}",
+                        platform.display_name(),
+                        credential.field("email").unwrap_or("(unknown account)")
+                    );
+                }
                 println!();
                 xai_grok_shell::instrumentation::finalize_and_exit(0);
             }
-            Command::Logout => {
+            Command::Logout { platform } => {
                 init_tracing_simple("cli");
                 let config = xai_grok_shell::config::load_agent_config_disk_only()
                     .map_err(|e| anyhow::anyhow!("Failed to create agent config: {e}"))?;
-                xai_grok_shell::agent::init::run_cli_logout(&config.grok_com_config)?;
+                let platform = resolve_login_platform(platform.as_deref())?;
+                if platform.id() == xai_grok_login::platform::GROK {
+                    xai_grok_shell::agent::init::run_cli_logout(&config.grok_com_config)?;
+                } else {
+                    xai_grok_login::logout_platform(platform.id())?;
+                    println!("Logged out of {}.", platform.display_name());
+                }
                 xai_grok_shell::instrumentation::finalize_and_exit(0);
             }
             Command::Wrap(ref wrap_args) => {

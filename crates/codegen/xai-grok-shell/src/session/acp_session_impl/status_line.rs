@@ -124,9 +124,11 @@ impl SessionActor {
             .map(|level| StatusLineEffort {
                 level: level.to_string(),
             });
+        // `display_name` is keyed by catalog key; the live config holds the wire slug.
         let display_name = model_id.as_ref().map(|id| {
             self.models_manager
-                .display_name(id)
+                .catalog_key(id)
+                .and_then(|key| self.models_manager.display_name(key.0.as_ref()))
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| id.clone())
         });

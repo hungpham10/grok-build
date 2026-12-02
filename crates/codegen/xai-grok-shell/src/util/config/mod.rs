@@ -38,6 +38,7 @@ pub use xai_grok_config::load_effective_config_disk_only;
 // These types live in `xai-grok-config`; the re-export keeps `crate::util::config::{RemoteSettings, GoalRoleModel}` working
 pub use xai_grok_config_types::{
     CampaignOverride, ConsentGate, ContextualHintsRemote, DisplayRefreshSettings,
-    DoomLoopRecoverySettings, GoalRoleModel, LongReasoningReminderSettings, RemoteSettings,
-    WorktreeAutoGcSettings, WorktreeKindMaxAge, deserialize_tolerant,
+    DoomLoopRecoverySettings, GoalRoleModel, LongReasoningReminderSettings, PlanConfig,
+    PlanModeModel, PlanSwitchTiming, RemoteSettings, WorktreeAutoGcSettings, WorktreeKindMaxAge,
+    deserialize_tolerant,
 };

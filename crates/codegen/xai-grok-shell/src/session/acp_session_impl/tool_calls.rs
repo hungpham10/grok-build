@@ -1,6 +1,7 @@
 //! Tool-call execution for `SessionActor`: a `#[path]` child of `acp_session`.
 use super::hooks::RewriteProblem;
 use super::mcp_argument_coercion;
+use super::model_switch::*;
 use super::*;
 use futures::StreamExt;
 use tracing::Instrument;
@@ -2032,7 +2033,7 @@ impl SessionActor {
                 Ok(parsed) => match PlanApprovalOutcome::from_response(&parsed) {
                     PlanApprovalOutcome::Abandoned => {
                         tracing::info!("[exit_plan_mode] user abandoned plan — deactivating");
-                        self.leave_plan_mode_to_default();
+                        self.leave_plan_mode_abandoned().await;
                         let message = format!(
                             "The user chose to abandon the plan entirely (via the Abandon option in the plan approval dialog). Plan mode has been disabled. Do not call {} again unless the user explicitly asks to re-enter plan mode.",
                             call.function.name
@@ -2075,6 +2076,21 @@ impl SessionActor {
                     }
                     PlanApprovalOutcome::Approved => {
                         tracing::info!("[exit_plan_mode] user approved — executing tool");
+                        // Switch to build model if configured
+                        match self.plan_models.timing {
+                            crate::util::config::PlanSwitchTiming::MidTurn => {
+                                if let Some(spec) = self.plan_models.builder().cloned() {
+                                    let _ = self.apply_plan_model(&spec).await;
+                                }
+                                // Push handoff reminder
+                                self.push_plan_handoff_reminder().await;
+                            }
+                            crate::util::config::PlanSwitchTiming::NextTurn => {
+                                // Queue for next turn
+                                self.plan_mode.lock().queue_pending_build_model();
+                                self.push_plan_handoff_reminder().await;
+                            }
+                        }
                     }
                 },
                 Err(err) => {
@@ -2173,6 +2189,14 @@ impl SessionActor {
         use xai_grok_tools::implementations::grok_build::exit_plan_mode::{
             ExitPlanModeExtRequest, ExitPlanModeExtResponse,
         };
+
+        // If write_plan_file is false, use the in-memory plan buffer instead of the file content
+        let plan_content = if self.plan_mode.lock().write_plan_file() {
+            plan_content
+        } else {
+            Some(self.plan_mode.lock().plan_buffer().to_string())
+        };
+
         let ext_req = ExitPlanModeExtRequest {
             session_id: self.session_id_string(),
             tool_call_id: tool_call_id.to_string(),
@@ -2232,6 +2256,22 @@ impl SessionActor {
             ));
         }
     }
+    /// Leave plan mode (abandoned/cancelled) and restore pre-plan model.
+    async fn leave_plan_mode_abandoned(&self) {
+        let deactivated = self.plan_mode.lock().deactivate_approved();
+        // Abandon cancels any queued build-model switch.
+        let _ = self.plan_mode.lock().take_pending_build_model();
+        if deactivated {
+            *self.current_prompt_mode.lock() = PromptMode::Agent;
+            *self.turn_prompt_mode.lock() = PromptMode::Agent;
+            self.persist_plan_mode_state();
+            self.enqueue_current_mode_update(acp::SessionModeId::new(
+                xai_grok_tools::types::SessionMode::Default.as_id(),
+            ));
+            // Restore pre-plan model
+            let _ = self.restore_pre_plan_model().await;
+        }
+    }
     /// Resume hook: re-issue the parked `exit_plan_mode` approval after a session restored with `awaiting_plan_approval == true`.
     /// The client then re-shows approval chrome over a real live waiter.
     /// Handles the decision with no in-flight turn.
@@ -2277,7 +2317,7 @@ impl SessionActor {
         match resume_action_for(PlanApprovalOutcome::from_response(&parsed), parsed.feedback) {
             ResumeAction::LeaveOnly => {
                 tracing::info!("[exit_plan_mode] resume: user abandoned plan");
-                self.leave_plan_mode_to_default();
+                self.leave_plan_mode_abandoned().await;
             }
             ResumeAction::StayAndRevise(text) => {
                 tracing::info!("[exit_plan_mode] resume: user requested changes");
@@ -2990,6 +3030,28 @@ impl SessionActor {
             ) | ToolsToolOutput::Bash(_)
         ) {
             self.maybe_notify_git_branch().await;
+        }
+
+        // Mirror plan-file writes into the in-memory buffer when write_plan_file == false
+        if matches!(
+            &result.output,
+            ToolsToolOutput::SearchReplace(
+                xai_grok_tools::types::output::SearchReplaceOutput::EditsApplied(_)
+            )
+        ) {
+            let tracker = self.plan_mode.lock();
+            let write_plan_file = tracker.write_plan_file();
+            let plan_file_path = tracker.plan_file_path().to_path_buf();
+            let plan_path = plan_file_path.clone();
+            if !tracker.write_plan_file() && tracker.should_auto_approve_edit(&plan_path.as_path())
+            {
+                let plan_path = plan_path.clone();
+                drop(tracker);
+                if let Ok(content) = tokio::fs::read_to_string(&plan_path).await {
+                    let mut tracker = self.plan_mode.lock();
+                    tracker.replace_plan_buffer(&content);
+                }
+            }
         }
         if let xai_grok_tools::types::output::ToolOutput::Bash(ref b) = result.output
             && b.was_bare_echo

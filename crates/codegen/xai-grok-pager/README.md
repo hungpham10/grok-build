@@ -58,6 +58,7 @@ src/
 
 ## Docs
 
+- [Plan Mode](docs/user-guide/19-plan-mode.md) — plan/approve cycle, plan-file rules, and per-phase models
 - [Terminal Support & Troubleshooting](docs/user-guide/21-terminal-support.md) — tmux/SSH truecolor, clipboard, mouse, diagnostics, `/doctor`
 - [Hooks & Plugins Guide](docs/hooks-and-plugins.md) — managing hooks, plugins, and marketplace sources
 - [Custom Hooks Guide](docs/custom-hooks.md) — creating, configuring, and writing your own hooks

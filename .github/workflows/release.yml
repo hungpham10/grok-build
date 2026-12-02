@@ -1,0 +1,320 @@
+# Release workflow for Grok Build.
+#
+# Bump `version` in crates/codegen/xai-grok-pager-bin/Cargo.toml, then:
+# ```
+# git tag -a v1.0.45 -m "Release 1.0.45"
+# git push origin v1.0.45
+# ```
+#
+# Each target publishes `grok-<target>.tar.gz` containing a `grok` binary,
+# plus `SHA256SUMS`. A manual dispatch with publish=false builds the selected
+# targets and uploads workflow artifacts without creating a GitHub release.
+
+name: release
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without the v prefix"
+        required: true
+        default: "0.0.0"
+      targets:
+        description: "all, or comma-separated target triples"
+        required: true
+        default: "all"
+      publish:
+        description: "Publish a GitHub release. Only valid with targets=all."
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare release matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      publish: ${{ steps.matrix.outputs.publish }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          toolchain: 1.94.0
+
+      - name: Verify Cargo.lock is committed and current
+        shell: bash
+        run: |
+          set -euo pipefail
+          # `--locked` builds below fail if Cargo.toml was bumped without a
+          # matching Cargo.lock refresh; catch that here in ~30s instead of
+          # after four multi-hour cross builds.
+          cargo metadata --locked --format-version 1 > /dev/null
+          git diff --exit-code -- Cargo.lock
+
+      - name: Resolve and validate version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Read workspace version from root Cargo.toml (after P1 fix)
+          cargo_version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME}"
+            # Validate tag with release-lib.sh (accepts vX.Y.Z and vX.Y.Z-rcN)
+            . "${{ github.workspace }}/scripts/release-lib.sh"
+            parsed=$(parse_tag "${tag}") || { echo "Tag ${tag} invalid (expected vX.Y.Z or vX.Y.Z-rcN)"; exit 1; }
+            type="${parsed%% *}"
+            base_version="${parsed#* }"
+            # For RC tags, reconstruct the full version from the tag (e.g., 1.0.51 -> 1.0.51-rc1)
+            if [[ "${type}" == "rc" ]]; then
+              rc_id=$(echo "${tag}" | sed -E 's/^v[0-9]+\.[0-9]+\.[0-9]+-rc([0-9]+)$/\1/')
+              version="${base_version}-rc${rc_id}"
+            else
+              version="${base_version}"
+            fi
+            [[ "${version}" == "${cargo_version}" ]] \
+              || { echo "Tag version ${version} does not match Cargo.toml ${cargo_version}"; exit 1; }
+            # Output prerelease flag
+            if [[ "${type}" == "rc" ]]; then
+              echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            version="${{ inputs.version }}"
+            tag="v${version}"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Select targets
+        id: matrix
+        shell: bash
+        env:
+          TARGETS: ${{ github.event_name == 'workflow_dispatch' && inputs.targets || 'all' }}
+          PUBLISH: ${{ github.event_name == 'push' && 'true' || inputs.publish }}
+        run: |
+          set -euo pipefail
+          ruby <<'RUBY' >> "$GITHUB_OUTPUT"
+          require "json"
+
+          all = [
+            # macos-15 is Apple Silicon. protoc is a host tool, so both
+            # targets use the arm64 protoc archive.
+            {"runner"=>"macos-latest", "target"=>"aarch64-apple-darwin", "protoc"=>"osx-aarch_64", "platform"=>"macos-aarch64"},
+            {"runner"=>"macos-latest", "target"=>"x86_64-apple-darwin", "protoc"=>"osx-aarch_64", "platform"=>"macos-x86_64"},
+            {"runner"=>"ubuntu-24.04", "target"=>"x86_64-unknown-linux-gnu", "protoc"=>"linux-x86_64", "platform"=>"linux-x86_64"},
+            {"runner"=>"ubuntu-24.04-arm", "target"=>"aarch64-unknown-linux-gnu", "protoc"=>"linux-aarch_64", "platform"=>"linux-aarch64"},
+          ]
+
+          targets = ENV.fetch("TARGETS").split(",").map(&:strip).reject(&:empty?)
+          selected = if targets == ["all"]
+            all
+          else
+            known = all.to_h { |entry| [entry.fetch("target"), entry] }
+            unknown = targets - known.keys
+            abort "unknown release target(s): #{unknown.join(", ")}" unless unknown.empty?
+            targets.map { |target| known.fetch(target) }
+          end
+
+          publish = ENV.fetch("PUBLISH") == "true"
+          abort "publish=true requires targets=all" if publish && selected.length != all.length
+
+          puts "matrix=#{JSON.generate({"include"=>selected})}"
+          puts "publish=#{publish}"
+          RUBY
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      USE_SCCACHE: ${{ startsWith(matrix.runner, 'ubuntu') && 'true' || 'false' }}
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_CACHE_SIZE: 10G
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift /usr/local/share/boost \
+            /usr/local/lib/node_modules /opt/microsoft
+
+      - name: Install host build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            sudo apt-get update -y
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              pkg-config build-essential unzip curl ca-certificates
+          else
+            brew install unzip || true
+          fi
+
+      - name: Install protoc 29.3
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="protoc-29.3-${{ matrix.protoc }}.zip"
+          curl -fsSL -o "${RUNNER_TEMP}/protoc.zip" \
+            "https://github.com/protocolbuffers/protobuf/releases/download/v29.3/${asset}"
+          unzip -o "${RUNNER_TEMP}/protoc.zip" -d "${RUNNER_TEMP}/protoc"
+          echo "${RUNNER_TEMP}/protoc/bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/protoc/bin/protoc" --version
+
+      - uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          targets: ${{ matrix.target }}
+          toolchain: 1.94.0
+
+      - uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
+        if: env.USE_SCCACHE == 'true'
+
+      - name: Enable sccache wrapper
+        if: env.USE_SCCACHE == 'true'
+        shell: bash
+        run: echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          shared-key: release-${{ matrix.target }}
+          cache-on-failure: true
+
+      - name: Build release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="${{ matrix.target }}"
+          cargo build --locked --release --target "$target" -p xai-grok-pager-bin &
+          cargo_pid="$!"
+          while kill -0 "${cargo_pid}" 2>/dev/null; do
+            echo "cargo release build still running for ${target} at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+            sleep 60
+          done
+          wait "${cargo_pid}"
+
+      - name: Package archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="${{ matrix.target }}"
+          bin="target/${target}/release/xai-grok-pager"
+          [[ -f "$bin" ]] || { echo "missing ${bin}"; exit 1; }
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            strip -S "$bin" || true
+          else
+            strip --strip-debug --strip-unneeded "$bin"
+          fi
+          stage="${RUNNER_TEMP}/stage"
+          rm -rf "$stage"
+          mkdir -p "$stage" "dist/${target}"
+          cp "$bin" "${stage}/grok"
+          chmod +x "${stage}/grok"
+          tar -C "$stage" -czf "dist/${target}/grok-${target}.tar.gz" grok
+          (cd "dist/${target}" && shasum -a 256 "grok-${target}.tar.gz" > "SHA256SUMS-${target}")
+
+      # install.sh (GROK_RELEASE_REPO) downloads a raw binary named
+      # grok-<version>-<platform>, so publish that alongside the tarball.
+      - name: Package raw binary (for install.sh)
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          src="dist/${TARGET}/grok-${TARGET}.tar.gz"
+          mkdir -p "${RUNNER_TEMP}/raw"
+          tar -C "${RUNNER_TEMP}/raw" -xzf "$src"
+          cp "${RUNNER_TEMP}/raw/grok" "dist/${TARGET}/grok-${VERSION}-${PLATFORM}"
+          gzip -c "dist/${TARGET}/grok-${VERSION}-${PLATFORM}" > "dist/${TARGET}/grok-${VERSION}-${PLATFORM}.gz"
+          (cd "dist/${TARGET}" && shasum -a 256 \
+            "grok-${VERSION}-${PLATFORM}" "grok-${VERSION}-${PLATFORM}.gz" \
+            >> "SHA256SUMS-${TARGET}")
+
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: ${{ matrix.target }}
+          path: dist/${{ matrix.target }}/*
+          include-hidden-files: false
+
+  publish:
+    name: Publish GitHub release
+    needs:
+      - prepare
+      - build
+    if: ${{ needs.prepare.outputs.publish == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v7
+        with:
+          path: dist
+
+      - name: Stage release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          # download-artifact keeps one directory per matrix target, so the
+          # per-target SHA256SUMS-* files cannot collide.
+          for dir in dist/*/; do
+            target="$(basename "$dir")"
+            cp "$dir"grok-*.tar.gz release/
+            cp "$dir"grok-*-macos-aarch64 release/ 2>/dev/null || true
+            cp "$dir"grok-*-macos-aarch64.gz release/ 2>/dev/null || true
+            cp "$dir"grok-*-macos-x86_64 release/ 2>/dev/null || true
+            cp "$dir"grok-*-macos-x86_64.gz release/ 2>/dev/null || true
+            cp "$dir"grok-*-linux-x86_64 release/ 2>/dev/null || true
+            cp "$dir"grok-*-linux-x86_64.gz release/ 2>/dev/null || true
+            cp "$dir"grok-*-linux-aarch64 release/ 2>/dev/null || true
+            cp "$dir"grok-*-linux-aarch64.gz release/ 2>/dev/null || true
+            cp "$dir"SHA256SUMS-"$target" release/SHA256SUMS-"$target"
+          done
+
+      - name: Merge checksum manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          cat SHA256SUMS-* > SHA256SUMS
+          rm -f SHA256SUMS-*
+
+      - name: Publish release
+        uses: softprops/action-gh-release@72f2c25fcb47643c292f7107632f7a47c1df5cd8 # v2.5.0
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Grok Build ${{ needs.prepare.outputs.version }}
+          draft: false
+          prerelease: ${{ needs.prepare.outputs.prerelease }}
+          files: |
+            release/grok-*
+            release/SHA256SUMS

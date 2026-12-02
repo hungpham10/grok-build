@@ -62,6 +62,57 @@ The plan file contains:
 
 ---
 
+## Model per phase
+
+Plan mode can use a different model for planning than for implementation. This is useful because planning is exploratory and benefits from a fast, inexpensive model, while implementation is the expensive part that benefits from the strongest model.
+
+Configure the two models in `config.toml`:
+
+```toml
+[plan]
+planner_model = { model = "grok-4.5-fast", reasoning_effort = "low" }
+build_model   = { model = "grok-4.6", agent_type = "grok-build" }
+switch_on_approve = "mid_turn"   # or "next_turn"
+```
+
+**Fields per phase:**
+
+| Field | Description |
+|-------|-------------|
+| `model` | Model identifier. Empty string means "inherit the session model". |
+| `agent_type` | Agent type required for the phase. Empty = session harness. A non-matching value skips the switch. |
+| `reasoning_effort` | Optional: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Unset keeps the model default. |
+
+**When the switch happens:**
+
+| `switch_on_approve` | Behavior |
+|---------------------|----------|
+| `mid_turn` (default) | Switch immediately on approval. The same turn continues on the build model. |
+| `next_turn` | Queue the switch; it applies at the start of the next turn. |
+
+**Precedence:** environment variables > `config.toml` > remote settings > inherit. Environment variables: `GROK_PLAN_PLANNER_MODEL`, `GROK_PLAN_BUILD_MODEL`, and kill switch `GROK_PLAN_MODEL_SPLIT=0`.
+
+**Failure behavior:** A model missing from the catalog, outside `models.allowed_models`, of a different model family, or with a mismatched `agent_type` leaves the session on its current model with a warning. Plan mode still works.
+
+**Restore behavior:** Abandoning the plan (`q` in the approval view) or toggling plan mode off restores the model you were on before plan mode started. Approving keeps the build model.
+
+**Note on `/model`:** An explicit `/model` pick mid-plan does not clear the remembered pre-plan model.
+
+---
+
+## Where the plan lives
+
+Plan mode supports two ways to store the plan:
+
+- **File mode** (default, `write_plan_file = true`): `plan.md` under the session directory. The file path is shown in the approval view and in the `exit_plan_mode` tool result.
+- **Memory mode** (`write_plan_file = false`): No file is seeded. Plan-file writes are mirrored into an in-memory buffer, so the approval view and the tool result carry the plan text inline (under `## Plan:`).
+
+**Memory mode caveats:**
+- The buffer is process-local and does **not** survive a session restart.
+- `mid_turn` timing keeps the content in context; `next_turn` plus compaction can evict it.
+
+---
+
 ## Plan Approval
 
 When the agent finishes planning, it calls the `exit_plan_mode` tool. The tool reads the plan file from disk, and the TUI opens a scrollable preview of the plan with an action bar along the bottom.

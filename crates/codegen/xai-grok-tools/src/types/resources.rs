@@ -358,13 +358,23 @@ pub struct Cwd(pub PathBuf);
 /// absent the tool falls back to `Cwd/.grok/plan.md`.
 #[derive(Debug, Clone)]
 pub struct PlanFilePath(pub PathBuf);
+/// Whether to write the plan to disk (file mode) or keep it in memory (memory mode).
+/// Set by the session layer from `PlanModeTracker::write_plan_file()`.
+/// When false, plan-mode tools keep the plan in memory only.
+#[derive(Debug, Clone)]
+pub struct WritePlanFile(pub bool);
+/// In-memory plan content for memory-mode (`write_plan_file == false`).
+/// Set by the session when the plan file is written during active plan mode.
+#[derive(Debug, Clone)]
+pub struct PlanContent(pub String);
 /// Default plan-file path (relative to the workspace root) used when no
 /// explicit [`PlanFilePath`] is set. Shared by the plan-mode tools.
 pub const PLAN_FILE_RELATIVE_PATH: &str = ".grok/plan.md";
-/// Resolve the session plan-file path from resources as `(absolute_target, display)`. `absolute_target` is `Some` ONLY
-/// when the resolved path is absolute, so callers that write/seed never create a file under the process CWD; it is
-/// `None` for the display-only relative fallback. `display` is the model-facing path string.
-pub(crate) fn resolve_plan_file_path(res: &Resources) -> (Option<PathBuf>, String) {
+/// Resolve the session plan-file path from resources as `(absolute_target, display, write_plan_file)`.
+/// `absolute_target` is `Some` ONLY when the resolved path is absolute, so callers that write/seed
+/// never create a file under the process CWD; it is `None` for the display-only relative fallback.
+/// `display` is the model-facing path string. `write_plan_file` defaults to true if not set.
+pub(crate) fn resolve_plan_file_path(res: &Resources) -> (Option<PathBuf>, String, bool) {
     let path = if let Some(configured) = res.get::<PlanFilePath>() {
         configured.0.clone()
     } else if let Some(cwd) = res.get::<Cwd>() {
@@ -374,20 +384,21 @@ pub(crate) fn resolve_plan_file_path(res: &Resources) -> (Option<PathBuf>, Strin
     };
     let display = path.display().to_string();
     let absolute_target = path.is_absolute().then_some(path);
-    (absolute_target, display)
+    let write_plan_file = res.get::<WritePlanFile>().map(|w| w.0).unwrap_or(true);
+    (absolute_target, display, write_plan_file)
 }
 /// Like [`resolve_plan_file_path`] but errors when no absolute target resolves.
 pub(crate) fn require_plan_file_path(
     res: &Resources,
-) -> Result<(PathBuf, String), xai_tool_runtime::ToolError> {
-    let (target, display) = resolve_plan_file_path(res);
+) -> Result<(PathBuf, String, bool), xai_tool_runtime::ToolError> {
+    let (target, display, write_plan_file) = resolve_plan_file_path(res);
     let target = target.ok_or_else(|| {
         xai_tool_runtime::ToolError::custom(
             "missing_resource",
             "missing required resource: PlanFilePath or an absolute Cwd",
         )
     })?;
-    Ok((target, display))
+    Ok((target, display, write_plan_file))
 }
 /// Stable display path for forked sessions. When set, [`resolve_model_path`] rewrites absolute paths that start with this prefix to the real
 /// [`Cwd`] (the on-disk worktree backing the fork). This lets models keep using the original project path from conversation history while all

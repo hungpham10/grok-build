@@ -1940,3 +1940,85 @@ async fn sampler_401_on_fresh_provider_token_surfaces_error() {
         })
         .await;
 }
+
+/// A platform model (ChatGPT) must keep its own bearer when the turn config is
+/// rebuilt: the xAI session token must never be attached to `chatgpt.com`.
+#[tokio::test(flavor = "current_thread")]
+async fn reconstruct_full_config_platform_model_keeps_platform_credential() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (_dir, am) = auth_manager_with_valid_token("xai-session-token");
+            let (mut actor, _rx) = make_actor_parts_with_method_and_credentials(
+                Some(am.clone()),
+                "cached_token",
+                xai_chat_state::AuthType::ApiKey,
+                "platform-token".to_string(),
+            )
+            .await;
+
+            let platform = xai_grok_login::PlatformId::new(xai_grok_login::platform::CHATGPT);
+            let entry = crate::agent::config::ModelEntry::from_config_entry(
+                &crate::agent::config::ModelEntryConfig {
+                    id: Some("gpt-6-luna".to_string()),
+                    model: "gpt-6-luna".to_string(),
+                    base_url: "https://chatgpt.com/backend-api/codex".to_string(),
+                    platform: Some(platform.clone()),
+                    ..Default::default()
+                },
+                platform,
+            );
+            let mut models = indexmap::IndexMap::new();
+            models.insert("gpt-6-luna".to_string(), entry);
+            actor.models_manager = crate::agent::remote_config::ModelsManager::new(
+                None,
+                models,
+                acp::ModelId::new("gpt-6-luna"),
+                am,
+                crate::agent::config::Config::default(),
+            );
+            actor.chat_state_handle.update_sampling_config(
+                xai_grok_sampling_types::SamplingConfig {
+                    base_url: "https://chatgpt.com/backend-api/codex".to_string(),
+                    mtls_cert_dir: None,
+                    model: "gpt-6-luna".to_string(),
+                    max_completion_tokens: None,
+                    temperature: None,
+                    top_p: None,
+                    max_retries: None,
+                    rate_limit_retry_threshold: None,
+                    api_backend: Default::default(),
+                    extra_headers: Default::default(),
+                    conversation_group_id: None,
+                    query_params: Default::default(),
+                    env_http_headers: Default::default(),
+                    context_window: std::num::NonZeroU64::new(256_000).unwrap(),
+                    max_request_bytes: None,
+                    reasoning_effort: None,
+                    reasoning_summary: None,
+                    stream_tool_calls: None,
+                },
+            );
+
+            // The gate must classify the platform model as non-session.
+            assert_eq!(
+                actor.model_auth_facts("gpt-6-luna").byok,
+                crate::agent::auth_method::ModelByok::Byok,
+                "a platform model must not be session-refreshable"
+            );
+
+            let cfg = actor.reconstruct_full_config().await;
+
+            assert_eq!(
+                cfg.api_key.as_deref(),
+                Some("platform-token"),
+                "platform model must keep its own bearer, not the xAI session token"
+            );
+            assert!(
+                cfg.platform_auth,
+                "platform model must be marked as platform auth"
+            );
+            assert_eq!(cfg.base_url, "https://chatgpt.com/backend-api/codex");
+        })
+        .await;
+}

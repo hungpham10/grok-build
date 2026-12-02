@@ -3,7 +3,7 @@ use crate::remote::DEFAULT_CONTEXT_WINDOW;
 use xai_chat_state::conversation_util::replace_or_insert_system_head;
 impl SessionActor {
     pub(super) async fn handle_set_session_model(
-        self: &std::sync::Arc<Self>,
+        &self,
         switch: crate::session::SessionModelSwitch,
     ) -> Result<acp::ModelId, acp::Error> {
         let crate::session::SessionModelSwitch {
@@ -515,4 +515,249 @@ impl SessionActor {
         }
         self.compaction.prefire.clear();
     }
+
+    /// Apply a plan model (planner or builder) to the session.
+    ///
+    /// `spec.model` is resolved through the catalog, so it accepts either the config key
+    /// (`[model.nemotron]` → `"nemotron"`) or the wire slug. The target model's own transport
+    /// (base_url, API key, backend, headers) is applied; copying the catalog key into the
+    /// current config would put a non-routable name on the wire and keep the old endpoint.
+    pub(crate) async fn apply_plan_model(
+        &self,
+        spec: &crate::util::config::PlanModeModel,
+    ) -> Result<(), acp::Error> {
+        if spec.model.is_empty() {
+            return Ok(());
+        }
+        let Some(current) = self.chat_state_handle.get_sampling_config().await else {
+            return Ok(());
+        };
+
+        // Resolve the requested model by config key or wire slug.
+        let Some(catalog_id) = self.models_manager.catalog_key(&spec.model) else {
+            tracing::warn!(
+                session_id = %self.session_info.id.0,
+                model = %spec.model,
+                "apply_plan_model: model not in catalog, skipping switch"
+            );
+            return Ok(());
+        };
+        let Some(model_info) = self
+            .models_manager
+            .models()
+            .get(catalog_id.0.as_ref())
+            .cloned()
+        else {
+            tracing::warn!(
+                session_id = %self.session_info.id.0,
+                model = %spec.model,
+                "apply_plan_model: catalog key without an entry, skipping switch"
+            );
+            return Ok(());
+        };
+
+        // Check allowed_models gate (user_selectable comes from catalog after allowed_models filtering)
+        if !model_info.user_selectable {
+            tracing::warn!(
+                session_id = %self.session_info.id.0,
+                model = %spec.model,
+                "apply_plan_model: model rejected by allowed_models, skipping switch"
+            );
+            return Ok(());
+        }
+
+        // Harness gate, matching the ACP `/model` path: compatible harnesses may share a
+        // session, so `grok-build` is accepted while the plan harness is active.
+        if !spec.agent_type.is_empty() {
+            let active = self.active_agent_type.lock().clone();
+            if let Some(active) = active.as_deref()
+                && !crate::agent::mvp_agent::harnesses_are_compatible(active, &spec.agent_type)
+            {
+                tracing::warn!(
+                    session_id = %self.session_info.id.0,
+                    expected_agent_type = %spec.agent_type,
+                    actual_agent_type = %active,
+                    "apply_plan_model: harness mismatch, skipping switch"
+                );
+                return Ok(());
+            }
+        }
+
+        // Build the target's full config through the shared catalog routing, then stamp the
+        // session-local fields (trace/attribution, conversation group, bearer resolver).
+        let Some((mut target, used_fallback)) = self
+            .resolve_aux_sampler_config_checked(catalog_id.0.as_ref())
+            .await
+        else {
+            tracing::warn!(
+                session_id = %self.session_info.id.0,
+                model = %spec.model,
+                "apply_plan_model: no credentials for target model, skipping switch"
+            );
+            return Ok(());
+        };
+        // The aux resolver falls back to the xAI endpoint when the target has no
+        // credential. Applying that as the plan model would repaint the UI with
+        // the target while the request went to xAI, so keep the current model.
+        if used_fallback {
+            tracing::warn!(
+                session_id = %self.session_info.id.0,
+                model = %spec.model,
+                "apply_plan_model: target has no credential; skipping switch to avoid a UI/wire mismatch"
+            );
+            xai_grok_telemetry::unified_log::warn(
+                "plan mode: model switch skipped (no target credential)",
+                Some(self.session_info.id.0.as_ref()),
+                Some(serde_json::json!({
+                    "requested_model": spec.model,
+                    "catalog_key": catalog_id.0.as_ref(),
+                })),
+            );
+            return Ok(());
+        }
+        let active = self.reconstruct_full_config().await;
+        crate::agent::config::stamp_session_local_sampler_fields(
+            &mut target,
+            &active,
+            self.client_identifier.clone(),
+            active.max_retries,
+        );
+
+        // Reasoning effort: the spec wins, otherwise keep the session's current effort when
+        // the target model supports it.
+        if self
+            .models_manager
+            .model_supports_reasoning_effort(&target.model)
+        {
+            match spec.reasoning_effort {
+                Some(effort) => target.reasoning_effort = Some(effort),
+                None => target.reasoning_effort = current.reasoning_effort,
+            }
+        } else {
+            target.reasoning_effort = None;
+        }
+        target.context_window = model_info.context_window.get();
+
+        // No-op when the wire model and effort are unchanged.
+        if target.model == current.model && target.reasoning_effort == current.reasoning_effort {
+            return Ok(());
+        }
+
+        // A different family or endpoint needs the lossy family-switch compaction, because
+        // the new provider may reject history items minted by the previous one.
+        let is_family_switch = plan_switch_is_family_switch(
+            &self.models_manager.models(),
+            &current,
+            &model_info,
+            &target,
+        );
+
+        // The model's default window belongs in the supported set.
+        let supported_context_windows = std::iter::once(model_info.context_window)
+            .chain(model_info.context_windows.iter().copied())
+            .collect();
+
+        // Assemble SessionModelSwitch
+        let switch = crate::session::SessionModelSwitch {
+            sampling_config: target.clone(),
+            use_concise: model_info.info.use_concise,
+            is_family_switch,
+            apply_prompt_override: false,
+            skip_prompt_rewrite: true,
+            auto_compact_threshold_percent: self.compaction.threshold_percent.get(),
+            system_prompt_label: self
+                .agent
+                .borrow()
+                .prompt_context()
+                .system_prompt_label
+                .clone(),
+            context_window_selection: crate::session::SwitchContextWindow::Preserve,
+            supported_context_windows,
+        };
+
+        // Apply the switch
+        self.handle_set_session_model(switch).await?;
+
+        // If a turn is in flight, push the sampler config so next sample uses new model (F5)
+        if self.state.lock().await.running_task.is_some() {
+            self.prepare_sampler_for_turn().await;
+        }
+
+        // `handle_set_session_model` only wakes the status snapshot; clients learn the new
+        // model through `ModelChanged`. The id is the catalog key, which is what the pager
+        // resolves for its display name.
+        self.send_xai_notification_transient(XaiSessionUpdate::model_changed(
+            catalog_id.0.to_string(),
+            target.reasoning_effort.map(|effort| effort.to_string()),
+            crate::session::handle::load_context_window_selection(
+                &self.compaction.context_window_selection,
+            )
+            .map(std::num::NonZeroU64::get),
+        ));
+        xai_grok_telemetry::unified_log::info(
+            "plan mode: model switched",
+            Some(self.session_info.id.0.as_ref()),
+            Some(serde_json::json!({
+                "requested_model": spec.model,
+                "catalog_key": catalog_id.0.as_ref(),
+                "wire_model": target.model,
+                "family_switch": is_family_switch,
+            })),
+        );
+
+        Ok(())
+    }
+
+    /// Remember the pre-plan model for restoration on cancel/abandon.
+    pub(crate) async fn remember_pre_plan_model(&self) {
+        if let Some(current) = self.chat_state_handle.get_sampling_config().await {
+            *self.pre_plan_model.lock() = Some(current.model);
+        }
+    }
+
+    /// Restore the pre-plan model after cancel/abandon.
+    pub(crate) async fn restore_pre_plan_model(&self) -> Result<(), acp::Error> {
+        let pre_model = self.pre_plan_model.lock().take();
+        if let Some(model_id) = pre_model {
+            // Build a spec with just the model ID
+            let spec = crate::util::config::PlanModeModel {
+                model: model_id,
+                agent_type: String::new(),
+                reasoning_effort: None,
+            };
+            // Note: we don't validate here since we're restoring a known-good model
+            let current = self.chat_state_handle.get_sampling_config().await;
+            if let Some(current) = current
+                && current.model == spec.model
+            {
+                return Ok(());
+            }
+            let _ = self.apply_plan_model(&spec).await;
+        }
+        Ok(())
+    }
+}
+
+/// A plan switch crosses a family when the model family or the transport changes.
+///
+/// `handle_set_session_model` runs a lossy compaction for a family switch, because the target
+/// provider may reject history items minted by the previous one. An endpoint change counts even
+/// when both entries leave `model_family` unset: same-family gateways still have different
+/// prompt/tokenizer behavior.
+pub(crate) fn plan_switch_is_family_switch(
+    models: &indexmap::IndexMap<String, crate::agent::config::ModelEntry>,
+    current: &xai_grok_sampling_types::SamplingConfig,
+    target: &crate::agent::config::ModelEntry,
+    target_cfg: &xai_grok_sampler::SamplerConfig,
+) -> bool {
+    let current_family = crate::agent::config::find_model_by_id(models, &current.model)
+        .and_then(|entry| entry.info.model_family.as_deref());
+    let family_differs = matches!(
+        (current_family, target.info.model_family.as_deref()),
+        (Some(current), Some(target)) if current != target
+    );
+    let endpoint_differs =
+        current.base_url.trim_end_matches('/') != target_cfg.base_url.trim_end_matches('/');
+    let backend_differs = current.api_backend != target_cfg.api_backend;
+    family_differs || endpoint_differs || backend_differs
 }

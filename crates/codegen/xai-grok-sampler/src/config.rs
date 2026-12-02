@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use xai_grok_sampling_types::{
     ApiBackend, CompactionAtTokens, CompactionsRemaining, ConversationGroupId,
-    DoomLoopRecoveryPolicy, ReasoningEffort, ReasoningSummary,
+    DoomLoopRecoveryPolicy, ReasoningEffort, ReasoningSummary, SystemPromptPlacement,
 };
 
 use crate::attribution::SharedAttributionCallback;
@@ -122,6 +122,19 @@ pub struct SamplerConfig {
     /// Per-request header injector (e.g. OTel traceparent). Called in `post()`.
     #[serde(skip)]
     pub header_injector: Option<SharedHeaderInjector>,
+
+    /// The model belongs to a non-xAI platform, so its credential rotates on a
+    /// platform-owned schedule. Session-local fields (the bearer resolver) must be
+    /// inherited for these models even though the URL is not an xAI one.
+    #[serde(skip)]
+    pub platform_auth: bool,
+
+    /// Where this model's Responses request carries the system prompt.
+    /// A property of the model (see `ModelEntryConfig::system_prompt_placement`),
+    /// never of the provider: the ChatGPT codex backend rejects `role: "system"` in
+    /// `input`, while the xAI Responses API expects it there.
+    #[serde(default)]
+    pub system_prompt_placement: SystemPromptPlacement,
 }
 
 impl Default for SamplerConfig {
@@ -164,6 +177,8 @@ impl Default for SamplerConfig {
             compaction_at_tokens: None,
             doom_loop_recovery: None,
             header_injector: None,
+            platform_auth: false,
+            system_prompt_placement: SystemPromptPlacement::default(),
         }
     }
 }

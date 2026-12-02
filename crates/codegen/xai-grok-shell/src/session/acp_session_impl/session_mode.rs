@@ -1,4 +1,5 @@
 //! Session/plan-mode concern for `SessionActor` (`handle_session_mode`, plan-mode reminders and persistence, active-template detection).
+use super::model_switch::*;
 use super::*;
 pub(super) fn prompt_mode_from_session_mode_id(session_mode_id: &acp::SessionModeId) -> PromptMode {
     use xai_grok_tools::types::SessionMode;
@@ -219,6 +220,19 @@ impl SessionActor {
                 .then(|| (tracker.is_reentry(), tracker.plan_file_path().to_path_buf()))
         };
         if let Some((is_reentry, plan_path)) = activation {
+            // Switch to planner model if configured
+            if let Some(spec) = self.plan_models.planner().cloned() {
+                if self.state.lock().await.running_task.is_some() {
+                    // Turn in flight - will be applied at next turn boundary
+                    self.pending_plan_model_switch
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                } else {
+                    // Remember the pre-plan model before switching, or abandon
+                    // would restore the planner instead of the user's model.
+                    self.remember_pre_plan_model().await;
+                    let _ = self.apply_plan_model(&spec).await;
+                }
+            }
             self.plan_mode.lock().activate();
             self.persist_plan_mode_state();
             let plan_has_content =
@@ -276,6 +290,12 @@ impl SessionActor {
             }
             self.plan_mode.lock().clear_pending_exit_reminder();
             self.persist_plan_mode_state();
+        }
+        // Apply any pending build model switch (for next_turn timing)
+        if self.plan_mode.lock().take_pending_build_model() {
+            if let Some(spec) = self.plan_models.builder().cloned() {
+                let _ = self.apply_plan_model(&spec).await;
+            }
         }
     }
     /// Mid-turn counterpart of `inject_plan_mode_reminders` case 1. The user toggled plan mode ON (Shift+Tab) while the model was thinking, so the tracker sits in `Pending`.

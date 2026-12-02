@@ -22,4 +22,4 @@ the current turn and send the queued message right away.
 The **shortcuts bar** at the bottom always shows the keys relevant to what
 you're doing right now — when in doubt, look down.
 
-*Go deeper: `/docs Getting Started`*
+*Go deeper: `/docs Getting Started` · [keys](../architectures/03-input-and-actions.md) · [what Enter and cancel do](../architectures/04-dispatch-and-effects.md)*

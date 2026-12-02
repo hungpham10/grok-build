@@ -1,0 +1,112 @@
+name: ci
+
+# Format, build, and test the Grok Build composition-root binary.
+# Full-workspace builds are too slow for this tree (see README); the pager
+# binary is the artifact that ships as `grok`.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  RUSTC_WRAPPER: sccache
+  SCCACHE_GHA_ENABLED: "true"
+  SCCACHE_CACHE_SIZE: 10G
+
+jobs:
+  fmt-build-test:
+    name: fmt + build + test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    # cargo-llvm-cov sets its own RUSTC_WRAPPER, so the coverage steps below
+    # drop the workflow-level sccache wrapper via `env -u RUSTC_WRAPPER`
+    # rather than chaining the two.
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: Free runner disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift /usr/local/share/boost \
+            /usr/local/lib/node_modules /usr/local/julia* /opt/microsoft
+          df -h /
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            pkg-config build-essential unzip curl ca-certificates
+
+      - name: Install protoc 29.3
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/protoc.zip \
+            https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-linux-x86_64.zip
+          sudo unzip -o /tmp/protoc.zip -d /usr/local bin/protoc
+          protoc --version
+
+      - uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          components: rustfmt,llvm-tools-preview
+          toolchain: 1.94.0
+
+      - uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
+
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          shared-key: grok-pager-bin
+
+      - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Run shell contract tests
+        run: bash scripts/tests/test_release_lib.sh
+
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+
+      - name: cargo build
+        run: cargo build -p xai-grok-pager-bin --locked
+
+      - name: Clean coverage data
+        run: env -u RUSTC_WRAPPER cargo llvm-cov clean --workspace
+
+      # Runs the package's test suite under coverage; this is the test gate.
+      # Widen scope by adding -p flags once other crates' suites are green.
+      #
+      # cargo-llvm-cov installs its own RUSTC_WRAPPER, so dropping the
+      # workflow-level sccache wrapper avoids chaining the two. It also builds
+      # into target/llvm-cov-target, so instrumented artifacts never mix with
+      # the plain sccache-built ones from `cargo build`.
+      - name: cargo test (with coverage)
+        run: env -u RUSTC_WRAPPER cargo llvm-cov test -p xai-grok-pager-bin --locked --no-fail-fast --no-report
+
+      - name: Generate coverage report (lcov)
+        run: |
+          mkdir -p ./target/coverage
+          env -u RUSTC_WRAPPER cargo llvm-cov report \
+            --lcov --output-path ./target/coverage/lcov.info
+
+      - name: Upload to Codecov
+        uses: codecov/codecov-action@5a1091511ad55cbe89839c7260b706298ca349f7 # v5
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        with:
+          files: ./target/coverage/lcov.info
+          verbose: true
+          fail_ci_if_error: false
+
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
+

@@ -2078,11 +2078,16 @@ impl MvpAgent {
             _ => None,
         };
         let has_session_key = session.is_some();
+        // A platform model owns its credential: never demote it to the xAI
+        // session token, whatever the session auth method says.
+        let is_platform = model.is_platform_model();
         let mut credentials = resolve_credentials(
             model,
             session.as_ref().map(|a| a.key.as_str()),
         );
-        if prefers_oidc && !model.has_own_credentials()
+        if !is_platform
+            && prefers_oidc
+            && !model.has_own_credentials()
             && credentials.auth_type == xai_chat_state::AuthType::ApiKey
         {
             credentials.api_key = None;
@@ -2093,8 +2098,11 @@ impl MvpAgent {
             self.cfg.borrow().grok_com_config.api_key_auth_disabled(),
             session.as_ref().map(|a| a.key.as_str()),
         );
-        if !has_session_key && credentials.auth_type == xai_chat_state::AuthType::ApiKey
-            && !model.has_own_credentials() && is_session_based_auth
+        if !is_platform
+            && !has_session_key
+            && credentials.auth_type == xai_chat_state::AuthType::ApiKey
+            && !model.has_own_credentials()
+            && is_session_based_auth
         {
             tracing::info!(
                 model = model.info().model.as_str(),
@@ -2107,12 +2115,14 @@ impl MvpAgent {
             );
             credentials.auth_type = xai_chat_state::AuthType::SessionToken;
         }
-        if should_warn_missing_session(MissingSessionCtx {
-            has_session_key,
-            has_own_credentials: model.has_own_credentials(),
-            is_session_based_auth,
-            preferred,
-        }) {
+        if !is_platform
+            && should_warn_missing_session(MissingSessionCtx {
+                has_session_key,
+                has_own_credentials: model.has_own_credentials(),
+                is_session_based_auth,
+                preferred,
+            })
+        {
             tracing::warn!(
                 model = model.info().model.as_str(),
                 is_expired = self.auth_manager.is_expired(),

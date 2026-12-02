@@ -19,7 +19,11 @@ pub enum Command {
     /// Manage running leader processes
     Leader(LeaderMgmtArgs),
     /// Sign out and clear cached credentials
-    Logout,
+    Logout {
+        /// Which upstream to sign out of: `grok` (default) or `chatgpt`.
+        #[arg(long, value_name = "ID")]
+        platform: Option<String>,
+    },
     /// Sign in to Grok
     Login {
         /// Ignored (kept for backwards compatibility). OAuth2 is now the only auth method.
@@ -39,6 +43,9 @@ pub enum Command {
         /// Field is always present so match arms stay feature-unification-safe; clap registers `--devbox` only when that feature is enabled (`arg(skip)` otherwise → always false).
         #[arg(skip)]
         devbox: bool,
+        /// Which upstream to sign in to: `grok` (default) or `chatgpt`.
+        #[arg(long, value_name = "ID")]
+        platform: Option<String>,
     },
     /// Manage MCP server configurations
     Mcp(crate::mcp_cmd::McpArgs),
@@ -1389,7 +1396,10 @@ mod tests {
     #[test]
     fn subcommand_takes_precedence_over_positional_prompt() {
         let args = PagerArgs::try_parse_from(["grok", "logout"]).expect("subcommand parses");
-        assert!(matches!(args.command, Some(Command::Logout)));
+        assert!(matches!(
+            args.command,
+            Some(Command::Logout { platform: None })
+        ));
         assert!(args.prompt.is_none());
     }
     #[test]

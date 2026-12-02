@@ -528,6 +528,17 @@ impl SessionActor {
         self.chat_state_handle
             .record_turn_start(chrono::Utc::now().timestamp_millis());
         self.apply_supported_context_window_selection().await;
+        // Drain any pending plan model switch (for next_turn timing)
+        if self
+            .pending_plan_model_switch
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            if let Some(spec) = self.plan_models.planner().cloned() {
+                // Remember the pre-plan model before switching (see session_mode).
+                self.remember_pre_plan_model().await;
+                let _ = self.apply_plan_model(&spec).await;
+            }
+        }
         *self.active_skill.lock() = None;
         xai_grok_telemetry::unified_log::info(
             "shell.handle_prompt.start",

@@ -130,7 +130,7 @@ fn laziness_detector_absent_block_deserializes_to_default() {
         entry.laziness_detector,
         LazinessDetectorPerModelConfig::default()
     );
-    let info = ModelInfo::from_config(&entry);
+    let info = ModelInfo::from_config(&entry, Default::default());
     assert!(!info.laziness_detector.enabled);
 }
 #[test]
@@ -1192,6 +1192,9 @@ fn sampling_config_uses_fallback_when_no_model_api_key() {
             base_url: model.info().base_url.clone(),
             auth_type: xai_chat_state::AuthType::ApiKey,
             auth_scheme: AuthScheme::Bearer,
+            platform: Default::default(),
+            platform_headers: Vec::new(),
+            platform_credential: None,
         },
         None,
         None,
@@ -1270,6 +1273,9 @@ fn default_models_dual_endpoint_routing() {
                 .unwrap_or(entry.info().base_url.clone()),
             auth_type: xai_chat_state::AuthType::ApiKey,
             auth_scheme: AuthScheme::Bearer,
+            platform: Default::default(),
+            platform_headers: Vec::new(),
+            platform_credential: None,
         };
         assert_eq!(
             api_key_creds.base_url, endpoints.xai_api_base_url,
@@ -1554,6 +1560,9 @@ fn api_key_creds(base_url: &str) -> ResolvedCredentials {
         base_url: base_url.to_string(),
         auth_type: xai_chat_state::AuthType::ApiKey,
         auth_scheme: Default::default(),
+        platform: Default::default(),
+        platform_headers: Vec::new(),
+        platform_credential: None,
     }
 }
 /// `disable_api_key_auth` kill switch (Claude `forceLoginMethod` parity).
@@ -1662,6 +1671,77 @@ fn auth_scheme_defaults_to_bearer_when_not_set_in_config() {
     let info = client.auth_info();
     assert_eq!(info.auth_type, "bearer");
 }
+#[test]
+fn platform_headers_are_defaults_under_model_headers() {
+    let mut model = test_model_entry(
+        "gpt-5.1-codex",
+        "https://chatgpt.com/backend-api/codex",
+        None,
+        None,
+        None,
+    );
+    model.info.platform = xai_grok_login::PlatformId::new(xai_grok_login::platform::CHATGPT);
+    model
+        .info
+        .extra_headers
+        .insert("ChatGPT-Account-Id".to_owned(), "model-wins".to_owned());
+    let creds = ResolvedCredentials {
+        api_key: Some("platform-token".to_owned()),
+        base_url: model.info.base_url.clone(),
+        auth_type: xai_chat_state::AuthType::ApiKey,
+        auth_scheme: AuthScheme::Bearer,
+        platform: model.info.platform.clone(),
+        platform_headers: vec![
+            ("chatgpt-account-id".to_owned(), "platform-loses".to_owned()),
+            ("x-platform-extra".to_owned(), "kept".to_owned()),
+        ],
+        platform_credential: None,
+    };
+    let config = sampling_config_for_model(&model, creds, None, None, None, None);
+    // The model's own spelling wins; the platform only fills gaps.
+    assert_eq!(
+        config
+            .extra_headers
+            .get("ChatGPT-Account-Id")
+            .map(String::as_str),
+        Some("model-wins")
+    );
+    assert!(
+        !config.extra_headers.keys().any(
+            |key| key.eq_ignore_ascii_case("chatgpt-account-id") && key != "ChatGPT-Account-Id"
+        )
+    );
+    assert_eq!(
+        config
+            .extra_headers
+            .get("x-platform-extra")
+            .map(String::as_str),
+        Some("kept")
+    );
+    assert!(config.platform_auth);
+    assert!(
+        config.bearer_resolver.is_none(),
+        "no credential, no refresher"
+    );
+}
+
+#[test]
+fn xai_models_never_get_platform_auth() {
+    let model = test_model_entry(
+        "grok-4.5",
+        "https://api.x.ai/v1",
+        Some("sk-xai"),
+        None,
+        None,
+    );
+    let creds = resolve_credentials(&model, None);
+    assert!(creds.platform.is_grok());
+    assert!(creds.platform_headers.is_empty());
+    let config = sampling_config_for_model(&model, creds, None, None, None, None);
+    assert!(!config.platform_auth);
+    assert!(config.bearer_resolver.is_none());
+}
+
 #[test]
 fn has_own_credentials_guards_session_vs_external_key() {
     let endpoints = EndpointsConfig::default();
@@ -2264,7 +2344,7 @@ fn model_info_from_config_propagates_use_concise() {
         use_concise: true,
         ..Default::default()
     };
-    let info = ModelInfo::from_config(&entry);
+    let info = ModelInfo::from_config(&entry, Default::default());
     assert!(info.use_concise);
 }
 #[test]
@@ -2396,7 +2476,7 @@ fn model_info_from_config_propagates_agent_type() {
         agent_type: "codex".to_string(),
         ..Default::default()
     };
-    let info = ModelInfo::from_config(&entry);
+    let info = ModelInfo::from_config(&entry, Default::default());
     assert_eq!(info.agent_type, "codex");
 }
 #[test]
@@ -2517,7 +2597,10 @@ fn model_entry_config_notice_survives_a_serde_round_trip() {
     let json = serde_json::to_value(&entry).expect("entry serializes");
     let back: ModelEntryConfig = serde_json::from_value(json).expect("entry deserializes");
     assert_eq!(entry.notice, back.notice);
-    assert_eq!(entry.notice, ModelInfo::from_config(&back).notice);
+    assert_eq!(
+        entry.notice,
+        ModelInfo::from_config(&back, Default::default()).notice
+    );
 }
 #[test]
 fn acp_model_meta_emits_reasoning_effort_when_supported() {
@@ -2988,7 +3071,7 @@ fn inference_idle_timeout_propagates_to_model_info() {
         inference_idle_timeout_secs: Some(120),
         ..Default::default()
     };
-    let info = ModelInfo::from_config(&entry);
+    let info = ModelInfo::from_config(&entry, Default::default());
     assert_eq!(info.inference_idle_timeout_secs, Some(120));
 }
 #[test]
@@ -7750,7 +7833,11 @@ fn slug_inherited_unmarked_capabilities_menu_keeps_no_default_effort() {
     let parsed =
         crate::remote::client::parse_remote_model_value(&row, "https://test.example.com/v1")
             .expect("row parses");
-    let entry = resolve_row_with_menu_donor("grok-4.6", "", ModelEntry::from_config_entry(&parsed));
+    let entry = resolve_row_with_menu_donor(
+        "grok-4.6",
+        "",
+        ModelEntry::from_config_entry(&parsed, xai_grok_login::PlatformId::default()),
+    );
     assert_eq!(effort_ids(&entry.info), ["low", "medium", "high", "xhigh"]);
     assert!(entry.info.supports_reasoning_effort);
     assert!(entry.info.reasoning_effort_server_default);
@@ -7800,7 +7887,7 @@ fn capabilities_menu_without_default_resolves_to_no_reasoning_effort() {
     let mut prefetched = IndexMap::new();
     prefetched.insert(
         "grok-4.6-build".to_owned(),
-        ModelEntry::from_config_entry(&parsed),
+        ModelEntry::from_config_entry(&parsed, xai_grok_login::PlatformId::default()),
     );
     let info = resolve_model_list(&cfg, Some(prefetched))
         .shift_remove("grok-4.6-build")
@@ -8593,4 +8680,163 @@ fn test_model_entry(
         auth_provider: None,
         api_base_url: api_base_url.map(|s| s.to_string()),
     }
+}
+
+// --- keep_unlisted_platform_seeds -------------------------------------------
+
+const CHATGPT_SEED_SLUGS: [&str; 7] = [
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+    "gpt-5.5",
+    "gpt-5.4",
+    "gpt-5.4-mini",
+    "gpt-5.2",
+];
+
+fn platform_seed(slug: &str, platform: &str) -> ModelEntry {
+    let mut entry = ModelEntry::fallback(slug, &EndpointsConfig::default());
+    entry.info.platform = PlatformId::new(platform);
+    entry
+}
+
+fn seed_map(specs: &[(&str, &str)]) -> IndexMap<String, ModelEntry> {
+    specs
+        .iter()
+        .map(|(slug, platform)| ((*slug).to_owned(), platform_seed(slug, platform)))
+        .collect()
+}
+
+fn default_seeds() -> IndexMap<String, ModelEntry> {
+    let mut map = seed_map(&[("grok-4.7", "grok"), ("grok-4.6", "grok")]);
+    for slug in CHATGPT_SEED_SLUGS {
+        map.insert(slug.to_owned(), platform_seed(slug, "chatgpt"));
+    }
+    map
+}
+
+fn chatgpt_seed_count(map: &IndexMap<String, ModelEntry>) -> usize {
+    map.values()
+        .filter(|entry| entry.info.platform.as_str() == "chatgpt")
+        .count()
+}
+
+#[test]
+fn prefetch_missing_chatgpt_keeps_chatgpt_seeds() {
+    let defaults = default_seeds();
+    let prefetched = seed_map(&[("grok-4.7", "grok")]);
+    let resolved = keep_unlisted_platform_seeds(defaults, &prefetched);
+    assert_eq!(chatgpt_seed_count(&resolved), CHATGPT_SEED_SLUGS.len());
+}
+
+#[test]
+fn prefetch_with_chatgpt_replaces_seeds() {
+    let defaults = default_seeds();
+    let prefetched = seed_map(&[("gpt-5.6-luna", "chatgpt")]);
+    let resolved = keep_unlisted_platform_seeds(defaults, &prefetched);
+    // The platform is present, so no offline ChatGPT seed is revived.
+    assert_eq!(chatgpt_seed_count(&resolved), 1);
+    assert!(resolved.contains_key("gpt-5.6-luna"));
+}
+
+#[test]
+fn bundled_models_survive_any_prefetch() {
+    let defaults = default_seeds();
+    let prefetched = seed_map(&[("gpt-5.6-luna", "chatgpt")]);
+    let resolved = keep_unlisted_platform_seeds(defaults, &prefetched);
+    assert!(resolved.contains_key("grok-4.7"));
+    assert!(resolved.contains_key("grok-4.6"));
+}
+
+#[test]
+fn empty_prefetch_keeps_all_seeds() {
+    let defaults = default_seeds();
+    let prefetched = IndexMap::new();
+    let resolved = keep_unlisted_platform_seeds(defaults, &prefetched);
+    assert_eq!(resolved.len(), 2 + CHATGPT_SEED_SLUGS.len());
+}
+
+#[test]
+fn regression_prefetch_only_grok_keeps_chatgpt_list() {
+    // Exact repro: a single xAI model in the prefetch must not wipe the 7
+    // ChatGPT seeds.
+    let defaults = default_seeds();
+    let prefetched = seed_map(&[("grok-4.7", "grok")]);
+    let resolved = keep_unlisted_platform_seeds(defaults, &prefetched);
+    assert!(resolved.len() >= 8, "len={}", resolved.len());
+    assert_eq!(chatgpt_seed_count(&resolved), CHATGPT_SEED_SLUGS.len());
+    assert!(resolved.contains_key("grok-4.7"));
+}
+
+/// A platform model without a stored credential stays unauthenticated: the xAI
+/// session token must never be attached to a non-xAI endpoint.
+#[test]
+fn resolve_credentials_platform_model_never_uses_session_token() {
+    let platform = xai_grok_login::PlatformId::new("test-platform-without-credential");
+    let entry = ModelEntry::from_config_entry(
+        &ModelEntryConfig {
+            id: Some("platform-model".to_string()),
+            model: "platform-model".to_string(),
+            base_url: "https://platform.example/v1".to_string(),
+            platform: Some(platform.clone()),
+            ..Default::default()
+        },
+        platform,
+    );
+
+    let creds = resolve_credentials(&entry, Some("xai-session-token"));
+
+    assert_eq!(
+        creds.api_key, None,
+        "a platform model must not borrow the xAI session token"
+    );
+    assert_eq!(creds.auth_type, xai_chat_state::AuthType::ApiKey);
+    assert!(creds.platform_credential.is_none());
+    assert_eq!(creds.base_url, "https://platform.example/v1");
+}
+
+/// The sampler config for a platform model keeps its own bearer and headers.
+#[test]
+fn sampling_config_for_platform_model_uses_platform_auth() {
+    let platform = xai_grok_login::PlatformId::new("test-platform-without-credential");
+    let entry = ModelEntry::from_config_entry(
+        &ModelEntryConfig {
+            id: Some("platform-model".to_string()),
+            model: "platform-model".to_string(),
+            base_url: "https://platform.example/v1".to_string(),
+            platform: Some(platform.clone()),
+            ..Default::default()
+        },
+        platform.clone(),
+    );
+
+    let cfg = sampling_config_for_model(
+        &entry,
+        ResolvedCredentials {
+            api_key: Some("platform-token".to_string()),
+            base_url: "https://platform.example/v1".to_string(),
+            auth_type: xai_chat_state::AuthType::ApiKey,
+            auth_scheme: AuthScheme::Bearer,
+            platform,
+            platform_headers: vec![("x-platform-account".to_string(), "acct-1".to_string())],
+            platform_credential: None,
+        },
+        None,
+        None,
+        None,
+        None,
+    );
+
+    assert!(
+        cfg.platform_auth,
+        "platform model must request platform auth"
+    );
+    assert_eq!(cfg.api_key.as_deref(), Some("platform-token"));
+    assert_eq!(
+        cfg.extra_headers
+            .get("x-platform-account")
+            .map(String::as_str),
+        Some("acct-1"),
+        "platform headers must reach the request"
+    );
 }

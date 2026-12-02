@@ -1,4 +1,5 @@
 use super::*;
+use base64::Engine as _;
 use image::DynamicImage;
 use image::codecs::jpeg::JpegEncoder;
 fn at<T>(xs: &[T], i: usize) -> &T {

@@ -407,6 +407,7 @@ User-level configuration lives in `$GROK_HOME/config.toml` (default `~/.grok/con
 | `model.<id>.model` | `string` | `yes` | `user` | Model id sent to the API. |
 | `model.<id>.model_family` | `string` | `yes` | `user` | Family id used for compaction and capability grouping. |
 | `model.<id>.model_provider` | `string` | `yes` | `user` | Named `[model_providers.<name>]` provider id for this model. |
+| `model.<id>.platform` | `string` | `yes` | `user` | Upstream this model belongs to: `grok` (default) or `chatgpt`. A `chatgpt` model authenticates with the stored ChatGPT credential (`grok login --platform chatgpt`) instead of an API key. |
 | `model.<id>.mtls_cert_dir` | `string` | `yes` | `user` | Directory containing the model endpoint's mTLS identity as `client.crt` and `client.key`, or `tls.crt` and `tls.key`; configuration is rejected unless the same model has one HTTPS `base_url` and no `api_base_url`, and requests do not follow redirects. |
 | `model.<id>.name` | `string` | `yes` | `user` | Label shown in the model picker. |
 | `model.<id>.notice` | `table` (`severity` = `info / warning / critical`, `text`, `label`) | `yes` | `user` | Message shown above the prompt while this model is selected, cleared for this model by a blank `text`. |
@@ -477,6 +478,21 @@ User-level configuration lives in `$GROK_HOME/config.toml` (default `~/.grok/con
 | `permission.ask` | `string[]` | `yes` | `user` | Compact ask rules. Project files may set this. |
 | `permission.deny` | `string[]` | `yes` | `user` | Compact deny rules. Project files may set this. |
 | `permission.rules` | `array of tables` | `yes` | `user` | Verbose action/tool/pattern object rules. Project files may set this. |
+
+### `plan`
+
+| Key | Type / Values | Requirements | Managed | Details |
+| --- | --- | --- | --- | --- |
+| `plan.planner_model` | `table` | `yes` | `user` | Model used while plan mode is active. Fields: `model`, `agent_type`, `reasoning_effort`. Empty `model` inherits the session model. Also `GROK_PLAN_PLANNER_MODEL`. |
+| `plan.planner_model.model` | `string` | `yes` | `user` | Model id for the planning phase. |
+| `plan.planner_model.agent_type` | `string` | `yes` | `user` | Agent type required for the planner switch; a mismatch skips the switch. |
+| `plan.planner_model.reasoning_effort` | `none / minimal / low / medium / high / xhigh / max` | `yes` | `user` | Reasoning effort for the planning phase; unset keeps the model default. |
+| `plan.build_model` | `table` | `yes` | `user` | Model used after the plan is approved. Same fields as `plan.planner_model`. Also `GROK_PLAN_BUILD_MODEL`. |
+| `plan.build_model.model` | `string` | `yes` | `user` | Model id for the implementation phase. |
+| `plan.build_model.agent_type` | `string` | `yes` | `user` | Agent type required for the builder switch. |
+| `plan.build_model.reasoning_effort` | `none / minimal / low / medium / high / xhigh / max` | `yes` | `user` | Reasoning effort for the implementation phase. |
+| `plan.switch_on_approve` | `mid_turn / next_turn` | `yes` | `user` | When the build model takes over: immediately on approval, or at the next turn. Default `mid_turn`. |
+| `plan.write_plan_file` | `boolean` | `yes` | `user` | Write the plan to the session `plan.md`. Default `true`. When `false`, plan-file writes are mirrored into memory and the approval view and tool result carry the plan text inline. |
 
 ### `plugins`
 

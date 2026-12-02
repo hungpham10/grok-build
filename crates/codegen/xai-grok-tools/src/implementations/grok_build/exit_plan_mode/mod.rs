@@ -26,7 +26,9 @@ pub use types::{ExitPlanModeExtRequest, ExitPlanModeExtResponse};
 use crate::notification::types::PlanModeExited;
 use crate::types::output::ExitPlanModeOutput;
 use crate::types::requirements::{Expr, ToolRequirement};
-use crate::types::resources::{FileSystem, NotificationHandle, require_plan_file_path};
+use crate::types::resources::{
+    FileSystem, NotificationHandle, PlanContent, require_plan_file_path,
+};
 use crate::types::tool::{ToolKind, ToolNamespace};
 
 /// Input for the `ExitPlanMode` tool. Empty object — the plan is read from the plan file on disk,
@@ -110,33 +112,38 @@ impl xai_tool_runtime::Tool for ExitPlanModeTool {
         use crate::types::tool_metadata::shared_resources;
         let resources = shared_resources(&ctx)?;
 
-        let (plan_file_path, plan_content) = {
+        let (plan_file_path, plan_content, write_plan_file) = {
             let res = resources.lock().await;
 
-            let (plan_path, plan_file_path_display) = require_plan_file_path(&res)?;
+            let (plan_path, plan_file_path_display, write_plan_file) =
+                require_plan_file_path(&res)?;
 
-            // Read the plan file from disk via the FileSystem abstraction.
-            let content = if let Some(fs) = res.get::<FileSystem>() {
-                match fs.0.read_file(&plan_path).await {
-                    Ok(bytes) => {
-                        let text = String::from_utf8_lossy(&bytes).into_owned();
-                        if text.trim().is_empty() {
-                            None
-                        } else {
-                            Some(text)
+            // Read the plan content: from disk if file mode, from memory buffer if memory mode
+            let content = if write_plan_file {
+                if let Some(fs) = res.get::<FileSystem>() {
+                    match fs.0.read_file(&plan_path).await {
+                        Ok(bytes) => {
+                            let text = String::from_utf8_lossy(&bytes).into_owned();
+                            if text.trim().is_empty() {
+                                None
+                            } else {
+                                Some(text)
+                            }
                         }
+                        Err(_) => None,
                     }
-                    Err(_) => None,
+                } else {
+                    match tokio::fs::read_to_string(&plan_path).await {
+                        Ok(text) if !text.trim().is_empty() => Some(text),
+                        _ => None,
+                    }
                 }
             } else {
-                // Fallback: try tokio::fs if no FileSystem resource is available.
-                match tokio::fs::read_to_string(&plan_path).await {
-                    Ok(text) if !text.trim().is_empty() => Some(text),
-                    _ => None,
-                }
+                // Memory mode: use the PlanContent resource
+                res.get::<PlanContent>().map(|c| c.0.clone())
             };
 
-            (plan_file_path_display, content)
+            (plan_file_path_display, content, write_plan_file)
         };
 
         // Notify the gateway / client.
@@ -158,22 +165,41 @@ impl xai_tool_runtime::Tool for ExitPlanModeTool {
                     "Exiting plan mode with plan content"
                 );
 
-                let message = "Your plan has been approved. You can now start coding.".to_owned();
+                let message = if write_plan_file {
+                    format!(
+                        "Your plan has been approved. You can now start coding.\n\nPlan file: {}",
+                        plan_file_path
+                    )
+                } else {
+                    format!(
+                        "Your plan has been approved. You can now start coding.\n\n## Plan:\n{}",
+                        content
+                    )
+                };
 
                 Ok(ExitPlanModeOutput::PlanReady {
                     message,
                     plan_content: content,
                     plan_file_path,
+                    write_plan_file,
                 })
             }
             None => {
                 tracing::info!("Exiting plan mode with empty/missing plan file");
 
+                let message = if write_plan_file {
+                    format!(
+                        "Plan mode exit approved. No plan content was found — you can proceed.\n\nPlan file: {}",
+                        plan_file_path
+                    )
+                } else {
+                    "Plan mode exit approved. No plan content was found — you can proceed.\n\nThe plan was kept in memory and is no longer available.".to_string()
+                };
+
                 Ok(ExitPlanModeOutput::EmptyPlan {
-                    message:
-                        "Plan mode exit approved. No plan content was found — you can proceed."
-                            .to_string(),
+                    message,
                     plan_file_path,
+                    write_plan_file,
                 })
             }
         }

@@ -2,6 +2,47 @@
 //! share with local config tables.
 use crate::{DisplayRefreshSettings, MemoryV2Settings, RemoteAnnouncement};
 use serde::{Deserialize, Serialize};
+use xai_grok_sampling_types::ReasoningEffort;
+
+fn default_true() -> bool {
+    true
+}
+
+/// One phase's model. Empty `model` means "inherit the session model".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlanModeModel {
+    pub model: String,      // "" = inherit
+    pub agent_type: String, // "" = the session harness
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+}
+
+impl PlanModeModel {
+    pub fn is_empty(&self) -> bool {
+        self.model.is_empty() && self.agent_type.is_empty() && self.reasoning_effort.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanSwitchTiming {
+    #[default]
+    MidTurn,
+    NextTurn,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlanConfig {
+    pub planner_model: PlanModeModel,
+    pub build_model: PlanModeModel,
+    pub switch_on_approve: PlanSwitchTiming,
+    /// When true (default), the plan is written to disk and the file path is used in tool results and reminders.
+    /// When false, the plan is kept in memory only; tool results and reminders inline the plan content instead of referencing a file path.
+    #[serde(default = "default_true")]
+    pub write_plan_file: bool,
+}
 /// A remote `campaigns[]` entry: an `id` gate plus a flattened patch that can set any config key.
 /// It is the JSON sibling of a `[[campaigns]]` TOML override.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -508,6 +549,29 @@ pub struct RemoteSettings {
     /// Absent defaults to `max(1, goal_classifier_max_runs / 2)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_strategist_every: Option<u32>,
+    /// Planner model for plan mode. Absent inherits the current model.
+    /// A malformed value drops to `None` rather than failing the whole `RemoteSettings` payload.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tolerant",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub plan_planner_model: Option<PlanModeModel>,
+    /// Build model for plan mode. Absent inherits the current model.
+    /// A malformed value drops to `None` rather than failing the whole `RemoteSettings` payload.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tolerant",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub plan_build_model: Option<PlanModeModel>,
+    /// When to switch to the build model after plan approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_switch_on_approve: Option<PlanSwitchTiming>,
+    /// When true (default), the plan is written to disk and the file path is used in tool results and reminders.
+    /// When false, the plan is kept in memory only; tool results and reminders inline the plan content instead of referencing a file path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_write_plan_file: Option<bool>,
     /// Planner role model and toolset. Absent inherits the current model.
     /// A malformed value drops to `None` rather than failing the whole `RemoteSettings` payload (see [`deserialize_tolerant_goal_role_model`]).
     #[serde(

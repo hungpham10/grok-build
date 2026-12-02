@@ -829,6 +829,9 @@ The key ones. See the README for the complete list.
 | `GROK_EXTERNAL_OTEL` | External OTEL to your collector (see [24-monitoring-usage.md](24-monitoring-usage.md)) |
 | `GROK_FEEDBACK_ENABLED` | Enable/disable feedback system |
 | `GROK_DEPLOYMENT_KEY` | Management API key for enterprise |
+| `GROK_PLAN_MODEL_SPLIT` | Kill switch for plan model split feature; set to `0` to disable (default: enabled) |
+| `GROK_PLAN_PLANNER_MODEL` | Override the planner model via environment variable |
+| `GROK_PLAN_BUILD_MODEL` | Override the build model via environment variable |
 
 ---
 

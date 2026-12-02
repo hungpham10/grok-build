@@ -849,6 +849,7 @@ impl ToolOutput {
             ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
                 message,
                 plan_file_path,
+                write_plan_file: _,
                 tool_hints,
                 plan_file_seed,
             }) => {
@@ -896,13 +897,22 @@ impl ToolOutput {
                     message,
                     plan_content,
                     plan_file_path,
+                    write_plan_file,
                 } => {
-                    format!(
-                        "{message}\n\nYour plan has been saved at: {plan_file_path}\n\n\
-                         ## Plan:\n{plan_content}"
-                    )
+                    if *write_plan_file {
+                        format!(
+                            "{message}\n\nYour plan has been saved at: {plan_file_path}\n\n\
+                             ## Plan:\n{plan_content}"
+                        )
+                    } else {
+                        format!("{message}\n\n## Plan:\n{plan_content}")
+                    }
                 }
-                ExitPlanModeOutput::EmptyPlan { message, .. } => message.clone(),
+                ExitPlanModeOutput::EmptyPlan {
+                    message,
+                    write_plan_file: _,
+                    ..
+                } => message.clone(),
             },
             ToolOutput::AskUserQuestion(
                 AskUserQuestionOutput::QuestionsSent { message, .. }
@@ -1021,6 +1031,10 @@ pub enum EnterPlanModeOutput {
         /// Absolute or display path to the plan file so the model knows
         /// where to write its plan immediately.
         plan_file_path: String,
+        /// Whether the plan is written to disk (file mode) or kept in memory (memory mode).
+        /// When true, the plan is persisted to disk at `plan_file_path`.
+        /// When false, the plan is kept in memory only; tool results and reminders inline the plan content.
+        write_plan_file: bool,
         /// Pre-resolved tool name hints for `to_prompt_format()`. Resolved at runtime via
         /// `TemplateRenderer` so no tool names are hardcoded. Falls back to canonical names when
         /// the renderer is unavailable.
@@ -1086,8 +1100,8 @@ pub enum AskUserQuestionOutput {
         message: String,
     },
 }
-/// Output from the `ExitPlanMode` tool. The tool reads the plan file from disk and surfaces its
-/// content. The orchestration layer / client is responsible for presenting the plan to the user for
+/// Output from the `ExitPlanMode` tool. The tool reads the plan file from disk (or uses the in-memory buffer)
+/// and surfaces its content. The orchestration layer / client is responsible for presenting the plan to the user for
 /// approval and determining the exit outcome.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum ExitPlanModeOutput {
@@ -1095,10 +1109,12 @@ pub enum ExitPlanModeOutput {
     PlanReady {
         /// Confirmation message for the model.
         message: String,
-        /// The plan file content read from disk.
+        /// The plan file content read from disk or from memory buffer.
         plan_content: String,
         /// Path to the plan file (for the model to reference later).
         plan_file_path: String,
+        /// Whether the plan is written to disk (file mode) or kept in memory (memory mode).
+        write_plan_file: bool,
     },
     /// Plan file was empty or did not exist.
     EmptyPlan {
@@ -1106,6 +1122,8 @@ pub enum ExitPlanModeOutput {
         message: String,
         /// Path where the plan file was expected.
         plan_file_path: String,
+        /// Whether the plan is written to disk (file mode) or kept in memory (memory mode).
+        write_plan_file: bool,
     },
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2330,6 +2348,7 @@ mod tests {
         let output = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
             message: "entered-msg-token".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints::default(),
             plan_file_seed: PlanFileSeedStatus::Empty,
         });
@@ -2348,6 +2367,7 @@ mod tests {
         let output = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
             message: "Entered plan mode.".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints {
                 ask_user: "ask_user_question".into(),
                 exit_plan: "exit_plan_mode".into(),
@@ -2364,6 +2384,7 @@ mod tests {
         let output = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
             message: "Entered plan mode.".into(),
             plan_file_path: "/session/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints {
                 ask_user: "AskUser".into(),
                 exit_plan: "FinishPlan".into(),
@@ -2382,6 +2403,7 @@ mod tests {
         let output = EnterPlanModeOutput::Entered {
             message: "Entered plan mode.".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints {
                 ask_user: "AskUser".into(),
                 exit_plan: "FinishPlan".into(),
@@ -2454,12 +2476,14 @@ mod tests {
         let output = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
             message: "Entered plan mode.".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints::default(),
             plan_file_seed: PlanFileSeedStatus::NonEmpty,
         });
         let empty = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
             message: "Entered plan mode.".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints::default(),
             plan_file_seed: PlanFileSeedStatus::Empty,
         })
@@ -2473,12 +2497,14 @@ mod tests {
         let output = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
             message: "Entered plan mode.".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints::default(),
             plan_file_seed: PlanFileSeedStatus::Missing(PlanFileSeedFailure::NotCreated),
         });
         let empty = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
             message: "Entered plan mode.".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints::default(),
             plan_file_seed: PlanFileSeedStatus::Empty,
         })
@@ -2500,6 +2526,7 @@ mod tests {
         let empty = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
             message: "Entered plan mode.".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints::default(),
             plan_file_seed: PlanFileSeedStatus::Empty,
         })
@@ -2523,6 +2550,7 @@ mod tests {
             let prompt = ToolOutput::EnterPlanMode(EnterPlanModeOutput::Entered {
                 message: "entered-msg-token".into(),
                 plan_file_path: "/tmp/plan.md".into(),
+                write_plan_file: true,
                 tool_hints: EnterPlanModeToolHints::default(),
                 plan_file_seed: PlanFileSeedStatus::Missing(reason),
             })
@@ -2547,6 +2575,7 @@ mod tests {
         let output = EnterPlanModeOutput::Entered {
             message: "m".into(),
             plan_file_path: "/tmp/plan.md".into(),
+            write_plan_file: true,
             tool_hints: EnterPlanModeToolHints::default(),
             plan_file_seed: PlanFileSeedStatus::Missing(PlanFileSeedFailure::NotAFile),
         };

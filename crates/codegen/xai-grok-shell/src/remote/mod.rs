@@ -32,7 +32,7 @@ pub use conversations_client::{
     ConvError, ConvQuery, Conversation, ConversationsClient, ListConversationsPage,
     UpdateConversationBody,
 };
-pub(crate) use model_source::{ModelSource, active_model_source};
+pub(crate) use model_source::{ModelSource, active_model_source, platform_catalog_sources};
 pub use pull::{PullResult, pull_session_to_local};
 pub use skills_client::{
     BundledSkill, CHAT_PRODUCT_META_KEY, CHAT_PRODUCT_META_VALUE, ListBundledSkillsResponse,

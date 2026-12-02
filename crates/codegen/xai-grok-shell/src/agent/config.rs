@@ -13,12 +13,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use xai_grok_agent::prompt::skills::SkillsConfig;
 use xai_grok_config::{Capability, Distribution};
-use xai_grok_login::{AuthManager, GrokComConfig};
+use xai_grok_login::{AuthManager, GrokComConfig, PlatformId};
 use xai_grok_sampler::{AuthScheme, SamplerConfig};
 use xai_grok_sampling_types::{
     CONTEXT_WINDOWS_META_KEY, CompactionAtTokens, CompactionsRemaining, MODEL_NOTICE_META_KEY,
     ModelNotice, REASONING_EFFORT_META_KEY, REASONING_EFFORTS_META_KEY, ReasoningEffort,
-    ReasoningEffortOption, ReasoningSummary, context_windows_meta_value,
+    ReasoningEffortOption, ReasoningSummary, SystemPromptPlacement, context_windows_meta_value,
     reasoning_effort_meta_value, reasoning_efforts_meta_value,
 };
 use xai_grok_tools::types::compat::{CompatConfig, CompatConfigToml};
@@ -247,7 +247,8 @@ impl TraceUploadEndpoints for EndpointsConfig {
 pub use xai_grok_config::AllowlistPin;
 pub use xai_grok_config_types::{
     BoolFlag, ConfigSource, FEATURES, Feature, FeatureConfigLayer, FeatureConfigLayers,
-    FeatureLayerValue, FeatureSources, LazinessDetectorPerModelConfig, Resolved,
+    FeatureLayerValue, FeatureSources, LazinessDetectorPerModelConfig, PlanConfig, PlanModeModel,
+    PlanSwitchTiming, Resolved,
 };
 /// Resolution result for a `/goal` role's model selection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -716,6 +717,10 @@ pub struct Config {
     /// `[goal]` section: canonical `/goal` configuration. See [`GoalConfig`].
     #[serde(default)]
     pub goal: GoalConfig,
+    /// `[plan]` section: model split configuration for plan mode.
+    /// See [`crate::util::config::PlanConfig`].
+    #[serde(default)]
+    pub plan: crate::util::config::PlanConfig,
     #[serde(default)]
     pub workflows: WorkflowsConfig,
     /// `[doom_loop_recovery]` section: the shared settings struct.
@@ -1124,6 +1129,7 @@ impl Default for Config {
         let mut cfg = Self {
             features: Features::default(),
             goal: GoalConfig::default(),
+            plan: crate::util::config::PlanConfig::default(),
             workflows: WorkflowsConfig::default(),
             doom_loop_recovery: crate::util::config::DoomLoopRecoverySettings::default(),
             long_reasoning_reminder: crate::util::config::LongReasoningReminderSettings::default(),
@@ -2424,6 +2430,138 @@ impl Config {
             .resolve()
     }
 }
+/// Resolved runtime value for plan mode model split.
+#[derive(Debug, Clone, Default)]
+pub struct PlanModels {
+    pub planner: crate::util::config::PlanModeModel,
+    pub builder: crate::util::config::PlanModeModel,
+    pub timing: crate::util::config::PlanSwitchTiming,
+    pub write_plan_file: bool,
+}
+
+impl PlanModels {
+    pub fn is_configured(&self) -> bool {
+        !self.planner.model.is_empty() || !self.builder.model.is_empty()
+    }
+    pub fn planner(&self) -> Option<&crate::util::config::PlanModeModel> {
+        (!self.planner.model.is_empty()).then_some(&self.planner)
+    }
+    pub fn builder(&self) -> Option<&crate::util::config::PlanModeModel> {
+        (!self.builder.model.is_empty()).then_some(&self.builder)
+    }
+}
+
+impl From<crate::util::config::PlanConfig> for PlanModels {
+    fn from(config: crate::util::config::PlanConfig) -> Self {
+        Self {
+            planner: config.planner_model,
+            builder: config.build_model,
+            timing: config.switch_on_approve,
+            write_plan_file: config.write_plan_file,
+        }
+    }
+}
+
+impl Config {
+    /// Resolve plan models with precedence: env > config > remote > default.
+    /// Mirrors `resolve_single_role_model` but for the two models and timing.
+    pub(crate) fn resolve_plan_models(&self) -> Resolved<PlanModels> {
+        // Check env kill switch first
+        if std::env::var("GROK_PLAN_MODEL_SPLIT")
+            .map(|v| v == "0")
+            .unwrap_or(false)
+        {
+            return Resolved::new(PlanModels::default(), ConfigSource::Config);
+        }
+
+        // Env overrides per model
+        let planner_env_model = std::env::var("GROK_PLAN_PLANNER_MODEL")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let builder_env_model = std::env::var("GROK_PLAN_BUILD_MODEL")
+            .ok()
+            .filter(|s| !s.is_empty());
+
+        let mut planner = self.plan.planner_model.clone();
+        let mut builder = self.plan.build_model.clone();
+        let timing = self.plan.switch_on_approve;
+        let write_plan_file = self.plan.write_plan_file;
+
+        // Apply env overrides
+        if let Some(model) = planner_env_model {
+            planner.model = model;
+        }
+        if let Some(model) = builder_env_model {
+            builder.model = model;
+        }
+
+        // Check if config has explicit values (non-empty)
+        let config_has_planner = !planner.model.is_empty()
+            || !planner.agent_type.is_empty()
+            || planner.reasoning_effort.is_some();
+        let config_has_builder = !builder.model.is_empty()
+            || !builder.agent_type.is_empty()
+            || builder.reasoning_effort.is_some();
+
+        if config_has_planner || config_has_builder {
+            return Resolved::new(
+                PlanModels {
+                    planner,
+                    builder,
+                    timing,
+                    write_plan_file,
+                },
+                ConfigSource::Config,
+            );
+        }
+
+        // Fall back to remote settings
+        let remote_planner = self
+            .remote_settings
+            .as_ref()
+            .and_then(|s| s.plan_planner_model.as_ref())
+            .cloned();
+        let remote_builder = self
+            .remote_settings
+            .as_ref()
+            .and_then(|s| s.plan_build_model.as_ref())
+            .cloned();
+        let remote_timing = self
+            .remote_settings
+            .as_ref()
+            .and_then(|s| s.plan_switch_on_approve);
+        let remote_write_plan_file = self
+            .remote_settings
+            .as_ref()
+            .and_then(|s| s.plan_write_plan_file);
+
+        if remote_planner.is_some()
+            || remote_builder.is_some()
+            || remote_timing.is_some()
+            || remote_write_plan_file.is_some()
+        {
+            return Resolved::new(
+                PlanModels {
+                    planner: remote_planner.unwrap_or_default(),
+                    builder: remote_builder.unwrap_or_default(),
+                    timing: remote_timing.unwrap_or_default(),
+                    write_plan_file: remote_write_plan_file.unwrap_or(true),
+                },
+                ConfigSource::Remote,
+            );
+        }
+
+        Resolved::new(
+            PlanModels {
+                planner: PlanModeModel::default(),
+                builder: PlanModeModel::default(),
+                timing: PlanSwitchTiming::default(),
+                write_plan_file: true,
+            },
+            ConfigSource::Default,
+        )
+    }
+}
 /// Canonical resolver for `mcp.liveness_watchers`. Stacks the full 7-step `BoolFlag` precedence: `requirement > cli > env (GROK_MCP_LIVENESS_WATCHERS) > config > managed > feature_flag > default (true)`.
 /// `util::config::resolve_mcp_liveness_watchers` delegates here so the precedence is single-sourced.
 /// The default is `true`, turning the watcher and dispatcher on by default; the flag exists primarily as a kill switch during the rollout.
@@ -2819,6 +2957,35 @@ fn drop_model_tables_under_external_auth(config: &mut Config) {
         );
         });
 }
+/// Merge the prefetched catalog over the offline defaults.
+///
+/// A platform's offline seed list is only kept while that platform is *entirely
+/// absent* from the prefetch. When the prefetch carries any model for a
+/// platform, it is authoritative for that platform — reviving a retired slug
+/// would turn a stale seed into a hard 400 when the user selects it. Non-seed
+/// entries (bundled xAI models, local config) always survive.
+fn keep_unlisted_platform_seeds(
+    defaults: IndexMap<String, ModelEntry>,
+    prefetched: &IndexMap<String, ModelEntry>,
+) -> IndexMap<String, ModelEntry> {
+    // Platforms the prefetch actually covers (login platforms only; xAI is the
+    // default and is never treated as a seed platform).
+    let listed: std::collections::HashSet<&PlatformId> = prefetched
+        .values()
+        .map(|entry| &entry.info.platform)
+        .filter(|platform| !platform.is_grok())
+        .collect();
+    let mut resolved: IndexMap<String, ModelEntry> = prefetched.clone();
+    for (key, entry) in defaults {
+        let is_platform_seed = !entry.info.platform.is_grok();
+        let keep = !is_platform_seed || !listed.contains(&entry.info.platform);
+        if keep && !resolved.contains_key(&key) {
+            resolved.insert(key, entry);
+        }
+    }
+    resolved
+}
+
 /// Assemble the final model map. Priority (highest wins):
 /// config.toml `[model.*]` > prefetched (remote) > hardcoded defaults.
 pub(crate) fn resolve_model_list(
@@ -2826,6 +2993,7 @@ pub(crate) fn resolve_model_list(
     prefetched: Option<IndexMap<String, ModelEntry>>,
 ) -> IndexMap<String, ModelEntry> {
     let mut resolved: IndexMap<String, ModelEntry> = IndexMap::new();
+    let mut defaults: IndexMap<String, ModelEntry> = IndexMap::new();
     if cfg.endpoints.has_custom_endpoint() {
         tracing::info!(
             models_base_url = ?cfg.endpoints.models_base_url,
@@ -2833,9 +3001,9 @@ pub(crate) fn resolve_model_list(
             "custom models endpoint active, skipping built-in defaults",
         );
     } else {
-        let defaults = default_model_entries(&cfg.endpoints);
+        defaults = default_model_entries(&cfg.endpoints);
         tracing::debug!(count = defaults.len(), "loaded default models");
-        resolved.extend(defaults);
+        resolved.extend(defaults.clone());
     }
     if let Some(mut prefetched) = prefetched {
         tracing::debug!(count = prefetched.len(), "loaded prefetched models");
@@ -2868,7 +3036,7 @@ pub(crate) fn resolve_model_list(
                 tracing::debug!(model_key = %key, "prefetched model overriding default");
             }
         }
-        resolved = prefetched;
+        resolved = keep_unlisted_platform_seeds(defaults, &prefetched);
     }
     let mut explicit_api_backend_keys = std::collections::HashSet::new();
     let mut explicit_supports_effort_false_keys = std::collections::HashSet::new();
@@ -3108,10 +3276,73 @@ fn apply_global_scalar_defaults(
 }
 /// Built-in default models. Prefer `resolve_model_list()`.
 pub(crate) fn default_model_entries(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntry> {
-    default_models(endpoints)
+    let mut entries = default_models(endpoints);
+    // ChatGPT models only exist for a user who has signed in with ChatGPT;
+    // listing them otherwise fills the picker with entries that would 401.
+    if xai_grok_login::stored_credential(xai_grok_login::platform::CHATGPT).is_some() {
+        entries.extend(chatgpt_default_models(endpoints));
+    }
+    entries
         .into_iter()
-        .map(|(key, entry)| (key, ModelEntry::from_config_entry(&entry)))
+        .map(|(key, entry)| {
+            let platform = entry.platform.clone().unwrap_or_default();
+            (key, ModelEntry::from_config_entry(&entry, platform))
+        })
         .collect()
+}
+/// Offline fallback for the ChatGPT/codex model list.
+///
+/// The backend publishes the authoritative, plan-filtered list at
+/// `GET {base_url}/models` (see `platform::chatgpt::ChatGptCatalogSource`); the
+/// startup prefetch merges it over these seeds. Keep this list current with the
+/// bundled catalog in `codex-rs/providers/models-manager/models.json` — a
+/// retired slug is a hard 400 from the backend, not a fallback.
+///
+/// `platform` routes an entry to the ChatGPT credential and `api_backend`
+/// selects the Responses API.
+fn chatgpt_default_models(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntryConfig> {
+    let defaults = xai_grok_login::platform::registry::get(xai_grok_login::platform::CHATGPT)
+        .map(|platform| {
+            platform.wire_defaults(&xai_grok_login::PlatformContext {
+                home: &crate::util::grok_home::grok_home(),
+                grok_com_config: &Default::default(),
+                endpoints,
+                client_version: "",
+                http: &reqwest::Client::new(),
+            })
+        })
+        .unwrap_or_else(|| xai_grok_login::WireDefaults {
+            base_url: "https://chatgpt.com/backend-api/codex".to_owned(),
+            api_backend: "responses".to_owned(),
+            agent_type: default_agent_type(),
+        });
+    [
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-5.5",
+        "gpt-5.4",
+        "gpt-5.4-mini",
+        "gpt-5.2",
+    ]
+    .into_iter()
+    .map(|model| {
+        let config = ModelEntryConfig {
+            id: Some(model.to_owned()),
+            model: model.to_owned(),
+            platform: Some(PlatformId::new(xai_grok_login::platform::CHATGPT)),
+            base_url: defaults.base_url.clone(),
+            api_backend: ApiBackend::Responses,
+            agent_type: defaults.agent_type.clone(),
+            // Offline fallback only; the fetched catalog refines this per model
+            // (`use_responses_lite` -> developer, otherwise instructions).
+            system_prompt_placement: SystemPromptPlacement::Developer,
+            context_window: NonZeroU64::new(400_000).expect("400000 is non-zero"),
+            ..Default::default()
+        };
+        (model.to_owned(), config)
+    })
+    .collect()
 }
 /// Resolve a model against the available model map.
 /// Checks the map key (id) first, then falls back to a slug scan.
@@ -3183,6 +3414,8 @@ struct DefaultModelJson {
     auto_compact_threshold_percent: Option<u8>,
     #[serde(default)]
     system_prompt_label: Option<String>,
+    #[serde(default)]
+    system_prompt_placement: SystemPromptPlacement,
     notice: Option<ModelNotice>,
 }
 fn default_models(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntryConfig> {
@@ -3221,6 +3454,7 @@ fn default_models(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntryCon
                 id: m.id,
                 model: m.model,
                 model_family: m.model_family,
+                platform: None,
                 base_url: endpoints.resolve_inference_base_url(),
                 api_base_url: Some(endpoints.xai_api_base_url.clone()),
                 name: m.name,
@@ -3237,6 +3471,7 @@ fn default_models(endpoints: &EndpointsConfig) -> IndexMap<String, ModelEntryCon
                 api_backend: m.api_backend,
                 auth_scheme: None,
                 agent_type: m.agent_type,
+                system_prompt_placement: m.system_prompt_placement,
                 inference_idle_timeout_secs: m.inference_idle_timeout_secs,
                 max_retries: None,
                 rate_limit_retry_threshold: None,
@@ -3325,6 +3560,10 @@ pub struct ModelEntryConfig {
     /// Example: { "x-anthropic-api-key" = "sk-ant-..." }
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub extra_headers: IndexMap<String, String>,
+    /// Upstream this model belongs to (e.g. "grok", "chatgpt").
+    /// Absent means the xAI platform, so existing entries keep resolving as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<PlatformId>,
     /// The total context window size in tokens for this model.
     /// Used for auto-compact threshold calculations.
     /// Required: BYOK users must explicitly set this in config.toml.
@@ -3353,6 +3592,12 @@ pub struct ModelEntryConfig {
     /// e.g. "grok-build", "codex".
     #[serde(default = "default_agent_type")]
     pub agent_type: String,
+    /// Where this model's Responses request carries the system prompt.
+    /// A per-model wire rule, not a provider rule: the ChatGPT codex backend rejects
+    /// `role: "system"` in `input`, while the xAI Responses API expects it there.
+    /// Defaults to [`SystemPromptPlacement::Input`], the historical behavior.
+    #[serde(default, skip_serializing_if = "is_default_system_prompt_placement")]
+    pub system_prompt_placement: SystemPromptPlacement,
     /// Maximum seconds to wait between SSE chunks during inference streaming. When no chunk is received within this duration, the request fails with a non-retryable `IdleTimeout` error.
     /// This is a per-chunk deadline that resets on every received chunk, NOT a total-turn timeout. Default: 300 seconds (5 minutes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3423,6 +3668,7 @@ impl Default for ModelEntryConfig {
             reasoning_effort_server_default: false,
             variants: Vec::new(),
             extra_headers: IndexMap::new(),
+            platform: None,
             context_window: NonZeroU64::MIN,
             context_windows: Vec::new(),
             max_request_bytes: None,
@@ -3431,6 +3677,7 @@ impl Default for ModelEntryConfig {
             api_base_url: None,
             use_concise: false,
             agent_type: default_agent_type(),
+            system_prompt_placement: SystemPromptPlacement::default(),
             inference_idle_timeout_secs: None,
             max_retries: None,
             rate_limit_retry_threshold: None,
@@ -3452,6 +3699,10 @@ impl Default for ModelEntryConfig {
 /// Otherwise `skip_serializing_if` starts emitting `[laziness_detector]` blocks for every model in `config.toml`.
 fn is_default_laziness_detector(cfg: &LazinessDetectorPerModelConfig) -> bool {
     cfg == &LazinessDetectorPerModelConfig::default()
+}
+/// Keeps `[model.*]` tables free of a `system_prompt_placement` line unless it differs.
+fn is_default_system_prompt_placement(placement: &SystemPromptPlacement) -> bool {
+    *placement == SystemPromptPlacement::default()
 }
 /// A `[model.foo]` entry from config.toml, parsed directly from raw TOML (bypassing deep merge).
 /// Scalar fields are `Option` so absent means "inherit from defaults/prefetched".
@@ -3481,6 +3732,8 @@ pub struct ConfigModelOverride {
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
     pub api_backend: Option<ApiBackend>,
+    /// Upstream this model belongs to; absent inherits the catalog/default platform.
+    pub platform: Option<PlatformId>,
     #[serde(default)]
     pub extra_headers: IndexMap<String, String>,
     #[serde(default)]
@@ -3498,6 +3751,8 @@ pub struct ConfigModelOverride {
     pub system_prompt_label: Option<String>,
     pub use_concise: Option<bool>,
     pub agent_type: Option<String>,
+    /// Per-model system-prompt placement override from `[model.<id>]`.
+    pub system_prompt_placement: Option<SystemPromptPlacement>,
     pub inference_idle_timeout_secs: Option<u64>,
     pub max_retries: Option<u32>,
     pub rate_limit_retry_threshold: Option<u32>,
@@ -3560,6 +3815,9 @@ impl ConfigModelOverride {
         if let Some(ref v) = self.api_backend {
             entry.info.api_backend = v.clone();
         }
+        if let Some(ref v) = self.platform {
+            entry.info.platform = v.clone();
+        }
         if !self.extra_headers.is_empty() {
             entry.info.extra_headers = self.extra_headers.clone();
         }
@@ -3592,6 +3850,9 @@ impl ConfigModelOverride {
         }
         if let Some(ref at) = self.agent_type {
             entry.info.agent_type.clone_from(at);
+        }
+        if let Some(placement) = self.system_prompt_placement {
+            entry.info.system_prompt_placement = placement;
         }
         if self.inference_idle_timeout_secs.is_some() {
             entry.info.inference_idle_timeout_secs = self.inference_idle_timeout_secs;
@@ -3711,6 +3972,9 @@ pub struct ModelInfo {
     /// Always has a value; defaults to `"grok-build-plan"` when the server or user config doesn't specify one.
     #[serde(default = "default_agent_type")]
     pub agent_type: String,
+    /// Where this model's Responses request carries the system prompt (see `ModelEntryConfig`).
+    #[serde(default)]
+    pub system_prompt_placement: SystemPromptPlacement,
     /// Per-chunk idle timeout for inference streaming (see `ModelEntryConfig`).
     pub inference_idle_timeout_secs: Option<u64>,
     pub max_retries: Option<u32>,
@@ -3755,6 +4019,9 @@ pub struct ModelInfo {
     /// See [`LazinessDetectorPerModelConfig`].
     #[serde(default)]
     pub laziness_detector: LazinessDetectorPerModelConfig,
+    /// The platform this model belongs to (e.g. "grok", "chatgpt").
+    #[serde(default)]
+    pub platform: PlatformId,
 }
 impl Default for ModelInfo {
     /// [`Self::fallback`] with an empty slug, so construction sites (tests especially) can use `..Default::default()`
@@ -3791,6 +4058,7 @@ impl ModelInfo {
             system_prompt_label: None,
             use_concise: false,
             agent_type: default_agent_type(),
+            system_prompt_placement: SystemPromptPlacement::default(),
             inference_idle_timeout_secs: None,
             max_retries: None,
             rate_limit_retry_threshold: None,
@@ -3809,9 +4077,11 @@ impl ModelInfo {
             stream_tool_calls: None,
             reasoning_summary: None,
             laziness_detector: LazinessDetectorPerModelConfig::default(),
+            platform: PlatformId::default(),
         }
     }
-    pub(crate) fn from_config(entry: &ModelEntryConfig) -> Self {
+    pub(crate) fn from_config(entry: &ModelEntryConfig, platform: PlatformId) -> Self {
+        let platform = entry.platform.clone().unwrap_or(platform);
         ModelInfo {
             user_selectable: true,
             id: entry.id.clone(),
@@ -3836,6 +4106,7 @@ impl ModelInfo {
             system_prompt_label: entry.system_prompt_label.clone(),
             use_concise: entry.use_concise,
             agent_type: entry.agent_type.clone(),
+            system_prompt_placement: entry.system_prompt_placement,
             inference_idle_timeout_secs: entry.inference_idle_timeout_secs,
             max_retries: entry.max_retries,
             rate_limit_retry_threshold: entry.rate_limit_retry_threshold,
@@ -3854,6 +4125,7 @@ impl ModelInfo {
             stream_tool_calls: entry.stream_tool_calls,
             reasoning_summary: entry.reasoning_summary,
             laziness_detector: entry.laziness_detector.clone(),
+            platform,
         }
     }
     /// Whether `id` is one of the ids this model sends: its own, or the one it uses at some effort.
@@ -3950,9 +4222,15 @@ impl ModelEntry {
     pub fn info(&self) -> &ModelInfo {
         &self.info
     }
-    pub(crate) fn from_config_entry(entry: &ModelEntryConfig) -> Self {
+    /// Whether this model is served by a non-xAI platform (e.g. ChatGPT).
+    /// Such a model owns its credential file: the xAI session token must never
+    /// be sent to its endpoint.
+    pub(crate) fn is_platform_model(&self) -> bool {
+        !self.info.platform.is_grok()
+    }
+    pub(crate) fn from_config_entry(entry: &ModelEntryConfig, platform: PlatformId) -> Self {
         Self {
-            info: ModelInfo::from_config(entry),
+            info: ModelInfo::from_config(entry, platform),
             mtls_cert_dir: None,
             api_key: entry.api_key.clone(),
             env_key: entry.env_key.clone(),
@@ -4070,6 +4348,24 @@ where
         _ => Vec::new(),
     })
 }
+
+/// Tolerant deserializer for `PlanModeModel`: a malformed value becomes default with a warning.
+fn de_tolerant_plan_model<'de, D>(
+    deserializer: D,
+) -> Result<crate::util::config::PlanModeModel, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<toml::Value>::deserialize(deserializer)?;
+    Ok(value
+        .and_then(|v| {
+            v.try_into()
+                .map_err(|e| tracing::warn!(error = %e, "[plan] model: dropped malformed value"))
+                .ok()
+        })
+        .unwrap_or_default())
+}
+
 /// `[goal]` section: the canonical home for `/goal` configuration.
 /// Field names mirror the remote `goal_*` keys with the prefix dropped, so config and remote stay 1:1.
 /// Per-key precedence is env > this config > remote > default.
@@ -4280,6 +4576,13 @@ pub(crate) struct ResolvedCredentials {
     pub base_url: String,
     pub auth_type: xai_chat_state::AuthType,
     pub auth_scheme: AuthScheme,
+    /// Upstream this credential belongs to.
+    pub platform: xai_grok_login::PlatformId,
+    /// Headers the platform wants on every request that carries its credential.
+    pub platform_headers: Vec<(String, String)>,
+    /// The platform credential itself, when one was resolved; the bearer resolver
+    /// renews it in the background.
+    pub platform_credential: Option<xai_grok_login::PlatformCredential>,
 }
 /// First usable BYOK credential: a non-empty (trimmed) api_key, else the first set, non-empty env_key value.
 /// Single source of truth for has_own_credentials, resolve_credentials, and the JWT-reload path.
@@ -4298,6 +4601,29 @@ pub(crate) fn resolve_credentials(
     session_key: Option<&str>,
 ) -> ResolvedCredentials {
     let info = model.info();
+    // A non-xAI platform owns its credential file: the stored token is the bearer,
+    // whatever the xAI session state says. When nothing is stored the model stays
+    // unauthenticated — it must never fall through to the xAI session token, which
+    // the platform's backend rejects with `not from a valid issuer`.
+    if !info.platform.is_grok() {
+        let credential = xai_grok_login::stored_credential(info.platform.as_str());
+        let headers = credential
+            .as_ref()
+            .and_then(|credential| {
+                xai_grok_login::registry::get(info.platform.as_str())
+                    .map(|platform| platform.request_headers(credential))
+            })
+            .unwrap_or_default();
+        return ResolvedCredentials {
+            api_key: credential.as_ref().map(|c| c.access_token.clone()),
+            base_url: info.base_url.clone(),
+            auth_type: xai_chat_state::AuthType::ApiKey,
+            auth_scheme: AuthScheme::Bearer,
+            platform: info.platform.clone(),
+            platform_headers: headers,
+            platform_credential: credential,
+        };
+    }
     let (api_key, base_url, auth_type) = if let Some(key) = model.own_credential() {
         (
             Some(key),
@@ -4356,6 +4682,9 @@ pub(crate) fn resolve_credentials(
         base_url,
         auth_type,
         auth_scheme,
+        platform: info.platform.clone(),
+        platform_headers: Vec::new(),
+        platform_credential: None,
     }
 }
 /// `disable_api_key_auth` at the credential seam: swap a first-party xAI API key for the IdP session.
@@ -4495,6 +4824,31 @@ pub(crate) fn resolve_aux_model_sampling_config(
     alpha_test_key: Option<String>,
     client_version: Option<String>,
 ) -> Option<SamplerConfig> {
+    resolve_aux_model_sampling_config_checked(
+        model_id,
+        models,
+        endpoints,
+        session_key,
+        disable_api_key_auth,
+        alpha_test_key,
+        client_version,
+    )
+    .map(|(config, _)| config)
+}
+
+/// [`resolve_aux_model_sampling_config`] plus whether the result is the xAI
+/// fallback (the catalog entry had no usable credential). Callers that change
+/// the session's model must not apply a fallback as if it were the requested
+/// entry, or the UI and the wire would disagree.
+pub(crate) fn resolve_aux_model_sampling_config_checked(
+    model_id: &str,
+    models: &IndexMap<String, ModelEntry>,
+    endpoints: &EndpointsConfig,
+    session_key: Option<&str>,
+    disable_api_key_auth: bool,
+    alpha_test_key: Option<String>,
+    client_version: Option<String>,
+) -> Option<(SamplerConfig, bool)> {
     let catalog_entry = find_model_by_id(models, model_id).cloned();
     if let Some(entry) = &catalog_entry {
         let credentials = resolve_credentials_enforced(entry, session_key, disable_api_key_auth);
@@ -4507,7 +4861,7 @@ pub(crate) fn resolve_aux_model_sampling_config(
             None,
         );
         if sampler.api_key.is_some() {
-            return Some(sampler);
+            return Some((sampler, false));
         }
         if entry.effective_auth_provider().is_some() {
             tracing::warn!(
@@ -4549,6 +4903,7 @@ pub(crate) fn resolve_aux_model_sampling_config(
                 system_prompt_label: None,
                 use_concise: false,
                 agent_type: default_agent_type(),
+                system_prompt_placement: Default::default(),
                 inference_idle_timeout_secs: None,
                 max_retries: None,
                 rate_limit_retry_threshold: None,
@@ -4567,6 +4922,7 @@ pub(crate) fn resolve_aux_model_sampling_config(
                 stream_tool_calls: None,
                 reasoning_summary: None,
                 laziness_detector: LazinessDetectorPerModelConfig::default(),
+                platform: PlatformId::default(),
             },
             mtls_cert_dir: None,
             api_key: Some(bearer),
@@ -4583,7 +4939,7 @@ pub(crate) fn resolve_aux_model_sampling_config(
             None,
             None,
         );
-        return Some(sampler);
+        return Some((sampler, true));
     }
     tracing::warn!(
         aux_model = %model_id,
@@ -4603,7 +4959,10 @@ pub(crate) fn stamp_session_local_sampler_fields(
     cfg.client_identifier = client_identifier;
     cfg.conversation_group_id = active_session_config.conversation_group_id.clone();
     cfg.attribution_callback = active_session_config.attribution_callback.clone();
-    if crate::util::is_xai_api_bearer_url(&cfg.base_url) {
+    // xAI first-party URLs inherit the session's rotating bearer; a non-xAI
+    // platform (`platform_auth`) owns its own refresher and must inherit it too,
+    // even though its URL is not an xAI one.
+    if crate::util::is_xai_api_bearer_url(&cfg.base_url) || cfg.platform_auth {
         cfg.bearer_resolver = active_session_config.bearer_resolver.clone();
     }
     cfg.max_retries = max_retries;
@@ -4675,6 +5034,16 @@ pub(crate) fn sampling_config_for_model(
     let temperature = info.temperature;
     let top_p = info.top_p;
     let mut extra_headers = info.extra_headers.clone();
+    // A platform's own headers (e.g. `chatgpt-account-id`) are defaults: a
+    // per-model `[model.<id>].extra_headers` entry always wins.
+    for (key, value) in &credentials.platform_headers {
+        if !extra_headers
+            .keys()
+            .any(|existing| existing.eq_ignore_ascii_case(key))
+        {
+            extra_headers.insert(key.clone(), value.clone());
+        }
+    }
     inject_url_derived_headers(
         &mut extra_headers,
         alpha_test_key.as_deref(),
@@ -4688,6 +5057,8 @@ pub(crate) fn sampling_config_for_model(
     );
     let request_compression =
         crate::util::config::request_compression_for_url(&credentials.base_url);
+    let platform_auth = !credentials.platform.is_grok();
+    let bearer_resolver = platform_bearer_resolver(&credentials);
     SamplerConfig {
         api_key: credentials.api_key,
         model: model_name,
@@ -4722,13 +5093,49 @@ pub(crate) fn sampling_config_for_model(
         conversation_group_id: None,
         origin_client: None,
         attribution_callback: None,
-        bearer_resolver: None,
+        bearer_resolver,
         supports_backend_search: info.supports_backend_search,
         compactions_remaining: info.compactions_remaining,
         compaction_at_tokens: info.compaction_at_tokens,
         doom_loop_recovery: None,
         header_injector: None,
+        platform_auth,
+        system_prompt_placement: info.system_prompt_placement,
     }
+}
+/// The background token refresher for a non-xAI platform, or `None` for xAI.
+///
+/// The resolver renews the platform's stored credential before a send that would
+/// outlive the cached bearer, so a long turn cannot leave with a dead token.
+fn platform_bearer_resolver_with(
+    platform: &xai_grok_login::PlatformId,
+    credential: xai_grok_login::PlatformCredential,
+) -> xai_grok_sampler::SharedBearerResolver {
+    xai_grok_login::credential_provider::PlatformBearerResolver::shared(
+        platform.clone(),
+        crate::util::grok_home::grok_home(),
+        Some(credential),
+    )
+}
+
+/// The platform's own refresher, read from its stored credential file.
+///
+/// Used when a turn rebuilds its config and the switch-time resolver is absent
+/// (e.g. a session restored without one).
+pub(crate) fn platform_bearer_resolver_for(
+    platform: &xai_grok_login::PlatformId,
+) -> Option<xai_grok_sampler::SharedBearerResolver> {
+    let credential = xai_grok_login::stored_credential(platform.as_str())?;
+    Some(platform_bearer_resolver_with(platform, credential))
+}
+
+fn platform_bearer_resolver(
+    credentials: &ResolvedCredentials,
+) -> Option<xai_grok_sampler::SharedBearerResolver> {
+    credentials
+        .platform_credential
+        .as_ref()
+        .map(|credential| platform_bearer_resolver_with(&credentials.platform, credential.clone()))
 }
 /// Fold URL-derived headers into `extra_headers`. The sampler crate is intentionally URL-agnostic: it does not inspect `base_url` to decide which auth or staging headers to add.
 /// Replicate the URL-derived header logic at the shell boundary so callers downstream see a single homogenous header bag. cli-chat-proxy bases get `X-XAI-Token-Auth` and `x-authenticateresponse` headers.
@@ -4783,6 +5190,7 @@ fn resolve_hidden_default_web_search_sampling_config(
             system_prompt_label: None,
             use_concise: false,
             agent_type: default_agent_type(),
+            system_prompt_placement: Default::default(),
             inference_idle_timeout_secs: None,
             max_retries: None,
             rate_limit_retry_threshold: None,
@@ -4802,6 +5210,7 @@ fn resolve_hidden_default_web_search_sampling_config(
             stream_tool_calls: None,
             reasoning_summary: None,
             laziness_detector: LazinessDetectorPerModelConfig::default(),
+            platform: PlatformId::default(),
         },
         mtls_cert_dir: None,
         api_key: None,

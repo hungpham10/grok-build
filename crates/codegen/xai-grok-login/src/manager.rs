@@ -32,8 +32,8 @@ use super::refresh::{RefreshOutcome, TokenRefresher, resolve_refresh_credential}
 #[cfg(test)]
 use super::storage::read_auth_json_or_empty;
 use super::storage::{
-    AuthFileLock, auth_json_path, read_auth_json, read_auth_json_or_empty_recovering_corrupt,
-    write_auth_json,
+    AuthFileLock, MigrationOutcome, auth_json_path, migrate_legacy_auth_json, read_auth_json,
+    read_auth_json_or_empty_recovering_corrupt, write_auth_json,
 };
 use crate::backend::{ActiveAuthBackend, AuthBackend};
 use crate::config::GrokComConfig;
@@ -338,6 +338,13 @@ impl AuthManager {
                 },
             })),
         );
+        match migrate_legacy_auth_json(grok_home) {
+            Ok(MigrationOutcome::Migrated) => {
+                tracing::info!("auth: migrated legacy auth.json to credentials/grok.json")
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "auth: legacy credential migration failed"),
+        }
         let path = auth_json_path(grok_home);
         let inline_auth = Distribution::current()
             .allows(Capability::AccountLogin)

@@ -748,9 +748,15 @@ fn inherited_bearer_resolver(
     model: &str,
     base_url: &str,
 ) -> Option<xai_grok_sampler::SharedBearerResolver> {
-    let byok = crate::agent::config::resolve_model_auth_facts_and_provider(model)
-        .0
-        .byok;
+    let byok = if ctx.models_manager.model_is_platform(model) {
+        // The live catalog knows the model's platform even when the effective
+        // config does not (fetched-only entries such as `gpt-6-luna`).
+        crate::agent::auth_method::ModelByok::Byok
+    } else {
+        crate::agent::config::resolve_model_auth_facts_and_provider(model)
+            .0
+            .byok
+    };
     session_bearer_resolver(ctx, byok, base_url)
 }
 fn parent_catalog_model_id(ctx: &SubagentSpawnContext, routing_model: &str) -> acp::ModelId {
@@ -835,6 +841,10 @@ async fn read_parent_sampling_config(
                     .model_compaction_at_tokens(catalog_model_id.0.as_ref()),
                 doom_loop_recovery: ctx.sampling_config.doom_loop_recovery,
                 header_injector: ctx.sampling_config.header_injector.clone(),
+                platform_auth: ctx.sampling_config.platform_auth,
+                system_prompt_placement: ctx
+                    .models_manager
+                    .model_system_prompt_placement(catalog_model_id.0.as_ref()),
             };
             let model_id = ctx.model_id.clone();
             let global_model_id = ctx.models_manager.current_model_id();
@@ -897,7 +907,11 @@ fn subagent_auth_type(
     model: Option<&crate::agent::config::ModelEntry>,
     auth_method_id: &acp::AuthMethodId,
 ) -> xai_chat_state::AuthType {
-    if model.is_some_and(|m| m.has_own_credentials()) {
+    if model.is_some_and(|m| m.is_platform_model()) {
+        // A platform model carries its own credential; the xAI session token
+        // must never be attached to its endpoint.
+        xai_chat_state::AuthType::ApiKey
+    } else if model.is_some_and(|m| m.has_own_credentials()) {
         xai_chat_state::AuthType::ApiKey
     } else if crate::agent::auth_method::is_session_based_method(auth_method_id) {
         xai_chat_state::AuthType::SessionToken
@@ -943,7 +957,7 @@ fn resolve_model_override_to_config(
     {
         session_bearer_resolver(
             ctx,
-            if entry.has_own_credentials() {
+            if entry.is_platform_model() || entry.has_own_credentials() {
                 crate::agent::auth_method::ModelByok::Byok
             } else {
                 crate::agent::auth_method::ModelByok::NotByok

@@ -6,6 +6,10 @@
 //! The `SessionActor` owns one `PlanModeTracker` (behind a `Mutex`).
 //! It calls the tracker's methods at the appropriate points (`handle_session_mode`, `handle_prompt`, `handle_completion`, `run_compact`).
 use std::path::{Path, PathBuf};
+
+fn default_true() -> bool {
+    true
+}
 /// Lives alongside `session_yolo_mode` and `active_agent_type`: it is session-scoped mutable state, not part of AgentDefinition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PlanModeState {
@@ -43,6 +47,14 @@ pub struct PlanModeTracker {
     /// Lives inside the session directory:
     /// `~/.grok/sessions/<cwd>/<session_id>/plan.md`
     plan_file_path: PathBuf,
+    /// Pre-plan model ID, stored when entering plan mode so it can be restored on cancel/abandon.
+    pre_plan_model: Option<String>,
+    /// Whether a build model switch is queued for the next turn (for `next_turn` timing).
+    pending_build_model: bool,
+    /// Whether to write the plan to disk. When false, the plan is kept in memory only.
+    write_plan_file: bool,
+    /// In-memory plan content buffer (used when `write_plan_file` is false).
+    plan_buffer: String,
 }
 /// A buffered mid-turn activation reminder plus the state needed to roll the activation back if it is withdrawn before delivery.
 struct PendingActivation {
@@ -63,6 +75,15 @@ pub struct PlanModeSnapshot {
     /// Survives process restart so the pager can restore approval chrome without treating every Active session that has a plan.md as pending.
     #[serde(default)]
     pub awaiting_plan_approval: bool,
+    /// Pre-plan model ID, stored when entering plan mode so it can be restored on cancel/abandon.
+    #[serde(default)]
+    pub pre_plan_model: Option<String>,
+    /// Whether a build model switch is queued for the next turn (for `next_turn` timing).
+    #[serde(default)]
+    pub pending_build_model: bool,
+    /// Whether to write the plan to disk.
+    #[serde(default = "default_true")]
+    pub write_plan_file: bool,
 }
 impl PlanModeTracker {
     /// Create a new tracker. `session_dir` is the session's storage
@@ -76,6 +97,10 @@ impl PlanModeTracker {
             awaiting_plan_approval: false,
             pending_activation: None,
             plan_file_path: session_dir.join("plan.md"),
+            pre_plan_model: None,
+            pending_build_model: false,
+            write_plan_file: true,
+            plan_buffer: String::new(),
         }
     }
     /// `session_dir` is used to recompute `plan_file_path`.
@@ -92,6 +117,13 @@ impl PlanModeTracker {
             }
             _ => {}
         }
+        let plan_path = session_dir.join("plan.md");
+        let write_plan_file = snapshot.write_plan_file;
+        let plan_buffer = if write_plan_file {
+            std::fs::read_to_string(&plan_path).unwrap_or_default()
+        } else {
+            String::new()
+        };
         Self {
             state: snapshot.state,
             was_previously_active: snapshot.was_previously_active,
@@ -99,7 +131,11 @@ impl PlanModeTracker {
             pending_exit_reminder: snapshot.pending_exit_reminder,
             awaiting_plan_approval: snapshot.awaiting_plan_approval,
             pending_activation: None,
-            plan_file_path: session_dir.join("plan.md"),
+            plan_file_path: plan_path,
+            pre_plan_model: snapshot.pre_plan_model,
+            pending_build_model: snapshot.pending_build_model,
+            write_plan_file,
+            plan_buffer,
         }
     }
     /// Mark that the client is waiting on plan approval (`exit_plan_mode` parked).
@@ -117,6 +153,9 @@ impl PlanModeTracker {
             awaiting_plan_approval: self.awaiting_plan_approval,
             reminder_count: self.reminder_count,
             pending_exit_reminder: self.pending_exit_reminder,
+            pre_plan_model: self.pre_plan_model.clone(),
+            pending_build_model: self.pending_build_model,
+            write_plan_file: self.write_plan_file,
         }
     }
     pub fn state(&self) -> PlanModeState {
@@ -137,6 +176,23 @@ impl PlanModeTracker {
     }
     pub fn plan_file_path(&self) -> &Path {
         &self.plan_file_path
+    }
+    /// Whether to write the plan to disk.
+    pub fn write_plan_file(&self) -> bool {
+        self.write_plan_file
+    }
+    /// Get the in-memory plan buffer (used when `write_plan_file` is false).
+    pub fn plan_buffer(&self) -> &str {
+        &self.plan_buffer
+    }
+    /// Replace the in-memory plan buffer (used when `write_plan_file` is false).
+    pub(crate) fn replace_plan_buffer(&mut self, content: &str) {
+        self.plan_buffer.clear();
+        self.plan_buffer.push_str(content);
+    }
+    /// Clear the in-memory plan buffer.
+    pub(crate) fn clear_plan_buffer(&mut self) {
+        self.plan_buffer.clear();
     }
     /// Used to bypass the permission prompt for plan file edits during plan mode.
     pub(crate) fn should_auto_approve_edit(&self, edit_path: &Path) -> bool {
@@ -229,6 +285,9 @@ impl PlanModeTracker {
         self.reminder_count = 0;
         self.awaiting_plan_approval = false;
         self.pending_activation = None;
+        // Do NOT clear `pending_build_model` here: approval may queue the switch
+        // before this runs, and clearing it would silently drop the build model.
+        // Consume it at the next turn, or clear it on abandon/cancel.
         true
     }
     /// Client toggled plan mode OFF.
@@ -285,6 +344,14 @@ impl PlanModeTracker {
             self.reminder_count = 0;
             self.pending_activation = None;
         }
+    }
+    /// Queue a build model switch for the next turn (for `next_turn` timing).
+    pub(crate) fn queue_pending_build_model(&mut self) {
+        self.pending_build_model = true;
+    }
+    /// Take the queued build model switch flag (for next turn application).
+    pub(crate) fn take_pending_build_model(&mut self) -> bool {
+        std::mem::take(&mut self.pending_build_model)
     }
 }
 /// Returns a MiniJinja template string with `${{ tools.by_kind.X }}` and `${{ plan_path }}` / `${{ plan_has_content }}` placeholders.
@@ -417,6 +484,18 @@ mod tests {
         assert_eq!(t.state(), PlanModeState::Active);
         assert!(t.deactivate_approved());
         assert_eq!(t.state(), PlanModeState::Inactive);
+    }
+    #[test]
+    fn deactivate_approved_keeps_pending_build_model() {
+        let mut t = test_tracker();
+        t.enter_pending();
+        t.activate();
+        t.queue_pending_build_model();
+        assert!(t.deactivate_approved());
+        assert!(
+            t.take_pending_build_model(),
+            "approval must not drop a queued build-model switch"
+        );
     }
     #[test]
     fn user_exit_while_turn_in_flight() {

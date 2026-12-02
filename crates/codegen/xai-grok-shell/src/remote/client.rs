@@ -676,6 +676,7 @@ pub(crate) fn parse_remote_model_value(
         id,
         model,
         model_family,
+        platform: None,
         base_url,
         name,
         description: get_string(obj, "description"),
@@ -693,6 +694,11 @@ pub(crate) fn parse_remote_model_value(
         api_key: get_string(obj, "apiKey").or_else(|| get_string(obj, "api_key")),
         env_key: get_env_keys(obj, "envKey").or_else(|| get_env_keys(obj, "env_key")),
         api_backend,
+        system_prompt_placement: get_string(obj, "systemPromptPlacement")
+            .or_else(|| get_string(obj, "system_prompt_placement"))
+            .as_deref()
+            .map(xai_grok_sampling_types::SystemPromptPlacement::from_wire)
+            .unwrap_or_default(),
         context_window,
         context_windows,
         max_request_bytes: get_u64(obj, "maxRequestBytes")

@@ -605,6 +605,35 @@ impl ModelsManager {
             .unwrap_or(false)
     }
 
+    /// Where this model's Responses request carries the system prompt.
+    /// A per-model wire rule from the catalog; `Input` when the model is unknown.
+    pub(crate) fn model_system_prompt_placement(
+        &self,
+        model_id: &str,
+    ) -> xai_grok_sampling_types::SystemPromptPlacement {
+        self.inner
+            .catalog
+            .read()
+            .models
+            .get(model_id)
+            .map(|e| e.info().system_prompt_placement)
+            .unwrap_or_default()
+    }
+
+    /// The platform a catalog model belongs to; `None` when the model is unknown.
+    ///
+    /// Reads the live catalog (not the effective config) so a model that only
+    /// exists in the fetched cache — e.g. `gpt-6-luna` — still resolves.
+    pub(crate) fn model_platform(&self, model_id: &str) -> Option<xai_grok_login::PlatformId> {
+        self.with_catalog_entry(model_id, |e| e.info().platform.clone())
+    }
+
+    /// Whether `model_id` is served by a non-xAI platform (e.g. ChatGPT).
+    pub(crate) fn model_is_platform(&self, model_id: &str) -> bool {
+        self.model_platform(model_id)
+            .is_some_and(|platform| !platform.is_grok())
+    }
+
     pub(crate) fn model_compactions_remaining(
         &self,
         model_id: &str,

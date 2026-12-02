@@ -1,5 +1,6 @@
 #![cfg_attr(rustfmt, rustfmt::skip)]
 use super::*;
+use base64::Engine as _;
 use crate::session::info::Info;
 use crate::session::persistence::default_model_id;
 use crate::session::storage::{CopySessionOptions, SessionUpdate};

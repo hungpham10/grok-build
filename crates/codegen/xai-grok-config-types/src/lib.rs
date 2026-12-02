@@ -21,6 +21,7 @@ pub use sandbox::*;
 
 pub use xai_grok_config::{
     CampaignOverride, ConsentGate, ContextualHintsRemote, DisplayRefreshSettings,
-    DoomLoopRecoverySettings, GoalRoleModel, LongReasoningReminderSettings, RemoteRequestEncoding,
-    RemoteSettings, WorktreeAutoGcSettings, WorktreeKindMaxAge, deserialize_tolerant,
+    DoomLoopRecoverySettings, GoalRoleModel, LongReasoningReminderSettings, PlanConfig,
+    PlanModeModel, PlanSwitchTiming, RemoteRequestEncoding, RemoteSettings, WorktreeAutoGcSettings,
+    WorktreeKindMaxAge, deserialize_tolerant,
 };
