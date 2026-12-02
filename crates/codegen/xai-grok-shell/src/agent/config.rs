@@ -4824,6 +4824,31 @@ pub(crate) fn resolve_aux_model_sampling_config(
     alpha_test_key: Option<String>,
     client_version: Option<String>,
 ) -> Option<SamplerConfig> {
+    resolve_aux_model_sampling_config_checked(
+        model_id,
+        models,
+        endpoints,
+        session_key,
+        disable_api_key_auth,
+        alpha_test_key,
+        client_version,
+    )
+    .map(|(config, _)| config)
+}
+
+/// [`resolve_aux_model_sampling_config`] plus whether the result is the xAI
+/// fallback (the catalog entry had no usable credential). Callers that change
+/// the session's model must not apply a fallback as if it were the requested
+/// entry, or the UI and the wire would disagree.
+pub(crate) fn resolve_aux_model_sampling_config_checked(
+    model_id: &str,
+    models: &IndexMap<String, ModelEntry>,
+    endpoints: &EndpointsConfig,
+    session_key: Option<&str>,
+    disable_api_key_auth: bool,
+    alpha_test_key: Option<String>,
+    client_version: Option<String>,
+) -> Option<(SamplerConfig, bool)> {
     let catalog_entry = find_model_by_id(models, model_id).cloned();
     if let Some(entry) = &catalog_entry {
         let credentials = resolve_credentials_enforced(entry, session_key, disable_api_key_auth);
@@ -4836,7 +4861,7 @@ pub(crate) fn resolve_aux_model_sampling_config(
             None,
         );
         if sampler.api_key.is_some() {
-            return Some(sampler);
+            return Some((sampler, false));
         }
         if entry.effective_auth_provider().is_some() {
             tracing::warn!(
@@ -4914,7 +4939,7 @@ pub(crate) fn resolve_aux_model_sampling_config(
             None,
             None,
         );
-        return Some(sampler);
+        return Some((sampler, true));
     }
     tracing::warn!(
         aux_model = %model_id,

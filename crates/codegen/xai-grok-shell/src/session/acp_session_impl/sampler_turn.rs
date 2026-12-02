@@ -999,6 +999,17 @@ impl SessionActor {
         &self,
         slug: &str,
     ) -> Option<xai_grok_sampler::SamplerConfig> {
+        self.resolve_aux_sampler_config_checked(slug)
+            .await
+            .map(|(config, _)| config)
+    }
+
+    /// [`Self::resolve_aux_sampler_config`] plus whether the result is the xAI
+    /// fallback rather than the requested catalog entry.
+    pub(super) async fn resolve_aux_sampler_config_checked(
+        &self,
+        slug: &str,
+    ) -> Option<(xai_grok_sampler::SamplerConfig, bool)> {
         let creds = self.chat_state_handle.get_credentials().await;
         let session_key = self
             .auth_manager
@@ -1011,7 +1022,7 @@ impl SessionActor {
             .as_ref()
             .map(|am| am.grok_com_config().api_key_auth_disabled())
             .unwrap_or(false);
-        crate::agent::config::resolve_aux_model_sampling_config(
+        crate::agent::config::resolve_aux_model_sampling_config_checked(
             slug,
             &models,
             &endpoints,
