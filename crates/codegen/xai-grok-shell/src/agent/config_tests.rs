@@ -8755,3 +8755,76 @@ fn regression_prefetch_only_grok_keeps_chatgpt_list() {
     assert_eq!(chatgpt_seed_count(&resolved), CHATGPT_SEED_SLUGS.len());
     assert!(resolved.contains_key("grok-4.7"));
 }
+
+/// A platform model without a stored credential stays unauthenticated: the xAI
+/// session token must never be attached to a non-xAI endpoint.
+#[test]
+fn resolve_credentials_platform_model_never_uses_session_token() {
+    let platform = xai_grok_login::PlatformId::new("test-platform-without-credential");
+    let entry = ModelEntry::from_config_entry(
+        &ModelEntryConfig {
+            id: Some("platform-model".to_string()),
+            model: "platform-model".to_string(),
+            base_url: "https://platform.example/v1".to_string(),
+            platform: Some(platform.clone()),
+            ..Default::default()
+        },
+        platform,
+    );
+
+    let creds = resolve_credentials(&entry, Some("xai-session-token"));
+
+    assert_eq!(
+        creds.api_key, None,
+        "a platform model must not borrow the xAI session token"
+    );
+    assert_eq!(creds.auth_type, xai_chat_state::AuthType::ApiKey);
+    assert!(creds.platform_credential.is_none());
+    assert_eq!(creds.base_url, "https://platform.example/v1");
+}
+
+/// The sampler config for a platform model keeps its own bearer and headers.
+#[test]
+fn sampling_config_for_platform_model_uses_platform_auth() {
+    let platform = xai_grok_login::PlatformId::new("test-platform-without-credential");
+    let entry = ModelEntry::from_config_entry(
+        &ModelEntryConfig {
+            id: Some("platform-model".to_string()),
+            model: "platform-model".to_string(),
+            base_url: "https://platform.example/v1".to_string(),
+            platform: Some(platform.clone()),
+            ..Default::default()
+        },
+        platform,
+    );
+
+    let cfg = sampling_config_for_model(
+        &entry,
+        ResolvedCredentials {
+            api_key: Some("platform-token".to_string()),
+            base_url: "https://platform.example/v1".to_string(),
+            auth_type: xai_chat_state::AuthType::ApiKey,
+            auth_scheme: AuthScheme::Bearer,
+            platform,
+            platform_headers: vec![("x-platform-account".to_string(), "acct-1".to_string())],
+            platform_credential: None,
+        },
+        None,
+        None,
+        None,
+        None,
+    );
+
+    assert!(
+        cfg.platform_auth,
+        "platform model must request platform auth"
+    );
+    assert_eq!(cfg.api_key.as_deref(), Some("platform-token"));
+    assert_eq!(
+        cfg.extra_headers
+            .get("x-platform-account")
+            .map(String::as_str),
+        Some("acct-1"),
+        "platform headers must reach the request"
+    );
+}

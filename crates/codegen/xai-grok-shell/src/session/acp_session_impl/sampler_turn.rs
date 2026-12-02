@@ -484,8 +484,14 @@ impl SessionActor {
         {
             return (memo.facts, memo.provider.clone());
         }
-        let (fresh, provider) =
+        let (mut fresh, provider) =
             crate::agent::config::resolve_model_auth_facts_and_provider(model_id);
+        // A platform model's credential is platform-owned and not refreshable by
+        // the xAI session: classify it as BYOK so the session-token gate stays
+        // inactive even when the model is absent from the effective config.
+        if self.models_manager.model_is_platform(model_id) {
+            fresh.byok = ModelByok::Byok;
+        }
         if fresh.byok == ModelByok::Unknown {
             if let Some(memo) = self.model_auth_memo.borrow().as_ref()
                 && memo.model_id == model_id
@@ -686,7 +692,37 @@ impl SessionActor {
         let auth_method = self.auth_method_id.load();
         let gate =
             SessionTokenAuthGate::new(auth_method.as_deref(), model_facts.byok, &cfg.base_url);
-        let use_bearer_resolver = gate.active();
+        // A platform model (e.g. ChatGPT) owns its credential and endpoint: the
+        // xAI session token must never be attached to its request.
+        let platform = self.models_manager.model_platform(cfg.model.as_str());
+        let is_platform = platform
+            .as_ref()
+            .is_some_and(|platform| !platform.is_grok());
+        let use_bearer_resolver = !is_platform && gate.active();
+        // Keep the platform's own rotating bearer: rebuild it from the stored
+        // credential (the switch-time resolver is not part of chat-state config).
+        let platform_bearer = if is_platform {
+            platform
+                .as_ref()
+                .and_then(crate::agent::config::platform_bearer_resolver_for)
+        } else {
+            None
+        };
+        if is_platform {
+            tracing::debug!(
+                model = %cfg.model,
+                platform = platform.as_ref().map(|p| p.as_str()).unwrap_or(""),
+                "auth: platform model uses its own credential (xAI session gate bypassed)"
+            );
+            xai_grok_telemetry::unified_log::debug(
+                "auth: platform model uses its own credential",
+                None,
+                Some(serde_json::json!({
+                    "model": cfg.model.as_str(),
+                    "platform": platform.as_ref().map(|p| p.as_str().to_owned()),
+                })),
+            );
+        }
         self.log_auth_gate_unknown("reconstruct_full_config", gate, &cfg.base_url);
         // Refresh the session token before the sampler reads it; gated to sessions that use it.
         if use_bearer_resolver && let Some(am) = self.auth_manager.as_ref() {
@@ -793,7 +829,7 @@ impl SessionActor {
                     xai_grok_login::credential_provider::WireValidBearerResolver::shared(am.clone())
                 })
             } else {
-                None
+                platform_bearer
             },
             supports_backend_search: self.supports_backend_search.get(),
             compactions_remaining: self.compactions_remaining.get(),
@@ -801,7 +837,7 @@ impl SessionActor {
             // The sampler sends the opt-in header itself when this is set.
             doom_loop_recovery: self.doom_loop_recovery,
             header_injector: Some(std::sync::Arc::new(TraceContextInjector)),
-            platform_auth: false,
+            platform_auth: is_platform,
             system_prompt_placement,
         }
     }
@@ -2043,6 +2079,11 @@ impl SessionActor {
                 .await
                 .map(|c| (c.model, c.base_url))
                 .unwrap_or_default();
+            // A platform credential refreshes on its own schedule via its bearer
+            // resolver; never seed or reload the xAI session token for it.
+            if self.models_manager.model_is_platform(&model_id) {
+                return;
+            }
             // Same condition as the seed guard above, so without this the re-seed puts the key back.
             if self.auth_gate(&model_id, &base_url).active()
                 && ActiveAuthBackend::default().is_xai_authority()
