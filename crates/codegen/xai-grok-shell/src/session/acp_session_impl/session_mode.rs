@@ -227,8 +227,10 @@ impl SessionActor {
                     self.pending_plan_model_switch
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                 } else {
-                    let _ = self.apply_plan_model(&spec).await;
+                    // Remember the pre-plan model before switching, or abandon
+                    // would restore the planner instead of the user's model.
                     self.remember_pre_plan_model().await;
+                    let _ = self.apply_plan_model(&spec).await;
                 }
             }
             self.plan_mode.lock().activate();

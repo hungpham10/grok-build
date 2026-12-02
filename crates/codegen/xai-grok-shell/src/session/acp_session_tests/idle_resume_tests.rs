@@ -251,6 +251,9 @@ async fn test_e2e_idle_resume_refreshes_model_metadata() {
                 git_head_enabled: false,
                 status_line_enabled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 models_manager: Default::default(),
+                pending_plan_model_switch: std::sync::atomic::AtomicBool::new(false),
+                plan_models: Default::default(),
+                pre_plan_model: parking_lot::Mutex::new(None),
                 display_cwd: std::sync::OnceLock::new(),
                 active_agent_type: parking_lot::Mutex::new(None),
                 queue_exit_reminder_on_approved_exit: Arc::new(std::sync::atomic::AtomicBool::new(

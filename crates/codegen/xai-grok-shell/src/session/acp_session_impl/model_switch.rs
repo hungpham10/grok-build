@@ -585,7 +585,10 @@ impl SessionActor {
 
         // Build the target's full config through the shared catalog routing, then stamp the
         // session-local fields (trace/attribution, conversation group, bearer resolver).
-        let Some(mut target) = self.resolve_aux_sampler_config(catalog_id.0.as_ref()).await else {
+        let Some((mut target, used_fallback)) = self
+            .resolve_aux_sampler_config_checked(catalog_id.0.as_ref())
+            .await
+        else {
             tracing::warn!(
                 session_id = %self.session_info.id.0,
                 model = %spec.model,
@@ -593,6 +596,25 @@ impl SessionActor {
             );
             return Ok(());
         };
+        // The aux resolver falls back to the xAI endpoint when the target has no
+        // credential. Applying that as the plan model would repaint the UI with
+        // the target while the request went to xAI, so keep the current model.
+        if used_fallback {
+            tracing::warn!(
+                session_id = %self.session_info.id.0,
+                model = %spec.model,
+                "apply_plan_model: target has no credential; skipping switch to avoid a UI/wire mismatch"
+            );
+            xai_grok_telemetry::unified_log::warn(
+                "plan mode: model switch skipped (no target credential)",
+                Some(self.session_info.id.0.as_ref()),
+                Some(serde_json::json!({
+                    "requested_model": spec.model,
+                    "catalog_key": catalog_id.0.as_ref(),
+                })),
+            );
+            return Ok(());
+        }
         let active = self.reconstruct_full_config().await;
         crate::agent::config::stamp_session_local_sampler_fields(
             &mut target,

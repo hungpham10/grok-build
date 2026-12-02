@@ -261,3 +261,74 @@ fn family_switch_detects_endpoint_and_family_changes() {
         &models, &current_b, &same, &same_cfg
     ));
 }
+
+/// A target without a credential must not be applied through the xAI aux
+/// fallback: the UI would show the target while the request went to xAI.
+#[tokio::test]
+async fn plan_switch_skips_aux_fallback_to_xai() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let _env = xai_grok_test_support::EnvGuard::set("XAI_API_KEY", "xai-fallback-key");
+            let (actor, mut gateway_rx) = build_actor().await;
+            let mut entry = test_entry(
+                "plan-target",
+                "wire-target",
+                "https://platform.example/v1",
+                "",
+                None,
+            );
+            entry.api_key = None;
+            entry.info.platform = xai_grok_login::PlatformId::new("test-platform-no-credential");
+            actor.models_manager.insert_test_entry("plan-target", entry);
+            seed_current(&actor).await;
+
+            actor
+                .apply_plan_model(&plan_spec("plan-target"))
+                .await
+                .unwrap();
+
+            let cfg = actor.chat_state_handle.get_sampling_config().await.unwrap();
+            assert_eq!(
+                cfg.model, "deepseek-test",
+                "a fallback target must leave the current model in place"
+            );
+            assert_eq!(cfg.base_url, "https://provider-a.example/v1");
+            assert!(
+                model_changed_ids(&mut gateway_rx).is_empty(),
+                "a skipped switch must not broadcast ModelChanged"
+            );
+        })
+        .await;
+}
+
+/// Abandoning a plan must restore the model the user had before the planner
+/// switch, not the planner itself.
+#[tokio::test]
+async fn plan_abandon_restores_original_model() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (actor, _gateway_rx) = build_actor().await;
+            install_catalog(&actor);
+            seed_current(&actor).await;
+
+            // Production order: remember first, then switch to the planner.
+            actor.remember_pre_plan_model().await;
+            actor
+                .apply_plan_model(&plan_spec("nemotron"))
+                .await
+                .unwrap();
+            let switched = actor.chat_state_handle.get_sampling_config().await.unwrap();
+            assert_eq!(switched.model, "nvidia/nemotron-test");
+
+            let _ = actor.restore_pre_plan_model().await;
+            let restored = actor.chat_state_handle.get_sampling_config().await.unwrap();
+            assert_eq!(
+                restored.model, "deepseek-test",
+                "abandon must return to the pre-plan model, not the planner"
+            );
+            assert_eq!(restored.base_url, "https://provider-a.example/v1");
+        })
+        .await;
+}

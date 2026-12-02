@@ -2259,6 +2259,8 @@ impl SessionActor {
     /// Leave plan mode (abandoned/cancelled) and restore pre-plan model.
     async fn leave_plan_mode_abandoned(&self) {
         let deactivated = self.plan_mode.lock().deactivate_approved();
+        // Abandon cancels any queued build-model switch.
+        let _ = self.plan_mode.lock().take_pending_build_model();
         if deactivated {
             *self.current_prompt_mode.lock() = PromptMode::Agent;
             *self.turn_prompt_mode.lock() = PromptMode::Agent;

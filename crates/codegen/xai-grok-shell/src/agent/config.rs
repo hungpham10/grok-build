@@ -4222,6 +4222,12 @@ impl ModelEntry {
     pub fn info(&self) -> &ModelInfo {
         &self.info
     }
+    /// Whether this model is served by a non-xAI platform (e.g. ChatGPT).
+    /// Such a model owns its credential file: the xAI session token must never
+    /// be sent to its endpoint.
+    pub(crate) fn is_platform_model(&self) -> bool {
+        !self.info.platform.is_grok()
+    }
     pub(crate) fn from_config_entry(entry: &ModelEntryConfig, platform: PlatformId) -> Self {
         Self {
             info: ModelInfo::from_config(entry, platform),
@@ -4596,22 +4602,26 @@ pub(crate) fn resolve_credentials(
 ) -> ResolvedCredentials {
     let info = model.info();
     // A non-xAI platform owns its credential file: the stored token is the bearer,
-    // whatever the xAI session state says. Falls through when nothing is stored so
-    // an unauthenticated ChatGPT model behaves like any other keyless entry.
-    if !info.platform.is_grok()
-        && let Some(credential) = xai_grok_login::stored_credential(info.platform.as_str())
-    {
-        let headers = xai_grok_login::registry::get(info.platform.as_str())
-            .map(|platform| platform.request_headers(&credential))
+    // whatever the xAI session state says. When nothing is stored the model stays
+    // unauthenticated — it must never fall through to the xAI session token, which
+    // the platform's backend rejects with `not from a valid issuer`.
+    if !info.platform.is_grok() {
+        let credential = xai_grok_login::stored_credential(info.platform.as_str());
+        let headers = credential
+            .as_ref()
+            .and_then(|credential| {
+                xai_grok_login::registry::get(info.platform.as_str())
+                    .map(|platform| platform.request_headers(credential))
+            })
             .unwrap_or_default();
         return ResolvedCredentials {
-            api_key: Some(credential.access_token.clone()),
+            api_key: credential.as_ref().map(|c| c.access_token.clone()),
             base_url: info.base_url.clone(),
             auth_type: xai_chat_state::AuthType::ApiKey,
             auth_scheme: AuthScheme::Bearer,
             platform: info.platform.clone(),
             platform_headers: headers,
-            platform_credential: Some(credential),
+            platform_credential: credential,
         };
     }
     let (api_key, base_url, auth_type) = if let Some(key) = model.own_credential() {
@@ -4814,6 +4824,31 @@ pub(crate) fn resolve_aux_model_sampling_config(
     alpha_test_key: Option<String>,
     client_version: Option<String>,
 ) -> Option<SamplerConfig> {
+    resolve_aux_model_sampling_config_checked(
+        model_id,
+        models,
+        endpoints,
+        session_key,
+        disable_api_key_auth,
+        alpha_test_key,
+        client_version,
+    )
+    .map(|(config, _)| config)
+}
+
+/// [`resolve_aux_model_sampling_config`] plus whether the result is the xAI
+/// fallback (the catalog entry had no usable credential). Callers that change
+/// the session's model must not apply a fallback as if it were the requested
+/// entry, or the UI and the wire would disagree.
+pub(crate) fn resolve_aux_model_sampling_config_checked(
+    model_id: &str,
+    models: &IndexMap<String, ModelEntry>,
+    endpoints: &EndpointsConfig,
+    session_key: Option<&str>,
+    disable_api_key_auth: bool,
+    alpha_test_key: Option<String>,
+    client_version: Option<String>,
+) -> Option<(SamplerConfig, bool)> {
     let catalog_entry = find_model_by_id(models, model_id).cloned();
     if let Some(entry) = &catalog_entry {
         let credentials = resolve_credentials_enforced(entry, session_key, disable_api_key_auth);
@@ -4826,7 +4861,7 @@ pub(crate) fn resolve_aux_model_sampling_config(
             None,
         );
         if sampler.api_key.is_some() {
-            return Some(sampler);
+            return Some((sampler, false));
         }
         if entry.effective_auth_provider().is_some() {
             tracing::warn!(
@@ -4904,7 +4939,7 @@ pub(crate) fn resolve_aux_model_sampling_config(
             None,
             None,
         );
-        return Some(sampler);
+        return Some((sampler, true));
     }
     tracing::warn!(
         aux_model = %model_id,
@@ -5072,17 +5107,35 @@ pub(crate) fn sampling_config_for_model(
 ///
 /// The resolver renews the platform's stored credential before a send that would
 /// outlive the cached bearer, so a long turn cannot leave with a dead token.
+fn platform_bearer_resolver_with(
+    platform: &xai_grok_login::PlatformId,
+    credential: xai_grok_login::PlatformCredential,
+) -> xai_grok_sampler::SharedBearerResolver {
+    xai_grok_login::credential_provider::PlatformBearerResolver::shared(
+        platform.clone(),
+        crate::util::grok_home::grok_home(),
+        Some(credential),
+    )
+}
+
+/// The platform's own refresher, read from its stored credential file.
+///
+/// Used when a turn rebuilds its config and the switch-time resolver is absent
+/// (e.g. a session restored without one).
+pub(crate) fn platform_bearer_resolver_for(
+    platform: &xai_grok_login::PlatformId,
+) -> Option<xai_grok_sampler::SharedBearerResolver> {
+    let credential = xai_grok_login::stored_credential(platform.as_str())?;
+    Some(platform_bearer_resolver_with(platform, credential))
+}
+
 fn platform_bearer_resolver(
     credentials: &ResolvedCredentials,
 ) -> Option<xai_grok_sampler::SharedBearerResolver> {
-    let credential = credentials.platform_credential.as_ref()?;
-    Some(
-        xai_grok_login::credential_provider::PlatformBearerResolver::shared(
-            credentials.platform.clone(),
-            crate::util::grok_home::grok_home(),
-            Some(credential.clone()),
-        ),
-    )
+    credentials
+        .platform_credential
+        .as_ref()
+        .map(|credential| platform_bearer_resolver_with(&credentials.platform, credential.clone()))
 }
 /// Fold URL-derived headers into `extra_headers`. The sampler crate is intentionally URL-agnostic: it does not inspect `base_url` to decide which auth or staging headers to add.
 /// Replicate the URL-derived header logic at the shell boundary so callers downstream see a single homogenous header bag. cli-chat-proxy bases get `X-XAI-Token-Auth` and `x-authenticateresponse` headers.

@@ -534,8 +534,9 @@ impl SessionActor {
             .swap(false, std::sync::atomic::Ordering::Relaxed)
         {
             if let Some(spec) = self.plan_models.planner().cloned() {
-                let _ = self.apply_plan_model(&spec).await;
+                // Remember the pre-plan model before switching (see session_mode).
                 self.remember_pre_plan_model().await;
+                let _ = self.apply_plan_model(&spec).await;
             }
         }
         *self.active_skill.lock() = None;

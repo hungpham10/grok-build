@@ -130,7 +130,7 @@ fn laziness_detector_absent_block_deserializes_to_default() {
         entry.laziness_detector,
         LazinessDetectorPerModelConfig::default()
     );
-    let info = ModelInfo::from_config(&entry);
+    let info = ModelInfo::from_config(&entry, Default::default());
     assert!(!info.laziness_detector.enabled);
 }
 #[test]
@@ -1192,6 +1192,9 @@ fn sampling_config_uses_fallback_when_no_model_api_key() {
             base_url: model.info().base_url.clone(),
             auth_type: xai_chat_state::AuthType::ApiKey,
             auth_scheme: AuthScheme::Bearer,
+            platform: Default::default(),
+            platform_headers: Vec::new(),
+            platform_credential: None,
         },
         None,
         None,
@@ -1270,6 +1273,9 @@ fn default_models_dual_endpoint_routing() {
                 .unwrap_or(entry.info().base_url.clone()),
             auth_type: xai_chat_state::AuthType::ApiKey,
             auth_scheme: AuthScheme::Bearer,
+            platform: Default::default(),
+            platform_headers: Vec::new(),
+            platform_credential: None,
         };
         assert_eq!(
             api_key_creds.base_url, endpoints.xai_api_base_url,
@@ -1554,6 +1560,9 @@ fn api_key_creds(base_url: &str) -> ResolvedCredentials {
         base_url: base_url.to_string(),
         auth_type: xai_chat_state::AuthType::ApiKey,
         auth_scheme: Default::default(),
+        platform: Default::default(),
+        platform_headers: Vec::new(),
+        platform_credential: None,
     }
 }
 /// `disable_api_key_auth` kill switch (Claude `forceLoginMethod` parity).
@@ -2335,7 +2344,7 @@ fn model_info_from_config_propagates_use_concise() {
         use_concise: true,
         ..Default::default()
     };
-    let info = ModelInfo::from_config(&entry);
+    let info = ModelInfo::from_config(&entry, Default::default());
     assert!(info.use_concise);
 }
 #[test]
@@ -2467,7 +2476,7 @@ fn model_info_from_config_propagates_agent_type() {
         agent_type: "codex".to_string(),
         ..Default::default()
     };
-    let info = ModelInfo::from_config(&entry);
+    let info = ModelInfo::from_config(&entry, Default::default());
     assert_eq!(info.agent_type, "codex");
 }
 #[test]
@@ -2588,7 +2597,10 @@ fn model_entry_config_notice_survives_a_serde_round_trip() {
     let json = serde_json::to_value(&entry).expect("entry serializes");
     let back: ModelEntryConfig = serde_json::from_value(json).expect("entry deserializes");
     assert_eq!(entry.notice, back.notice);
-    assert_eq!(entry.notice, ModelInfo::from_config(&back).notice);
+    assert_eq!(
+        entry.notice,
+        ModelInfo::from_config(&back, Default::default()).notice
+    );
 }
 #[test]
 fn acp_model_meta_emits_reasoning_effort_when_supported() {
@@ -3059,7 +3071,7 @@ fn inference_idle_timeout_propagates_to_model_info() {
         inference_idle_timeout_secs: Some(120),
         ..Default::default()
     };
-    let info = ModelInfo::from_config(&entry);
+    let info = ModelInfo::from_config(&entry, Default::default());
     assert_eq!(info.inference_idle_timeout_secs, Some(120));
 }
 #[test]
@@ -8754,4 +8766,77 @@ fn regression_prefetch_only_grok_keeps_chatgpt_list() {
     assert!(resolved.len() >= 8, "len={}", resolved.len());
     assert_eq!(chatgpt_seed_count(&resolved), CHATGPT_SEED_SLUGS.len());
     assert!(resolved.contains_key("grok-4.7"));
+}
+
+/// A platform model without a stored credential stays unauthenticated: the xAI
+/// session token must never be attached to a non-xAI endpoint.
+#[test]
+fn resolve_credentials_platform_model_never_uses_session_token() {
+    let platform = xai_grok_login::PlatformId::new("test-platform-without-credential");
+    let entry = ModelEntry::from_config_entry(
+        &ModelEntryConfig {
+            id: Some("platform-model".to_string()),
+            model: "platform-model".to_string(),
+            base_url: "https://platform.example/v1".to_string(),
+            platform: Some(platform.clone()),
+            ..Default::default()
+        },
+        platform,
+    );
+
+    let creds = resolve_credentials(&entry, Some("xai-session-token"));
+
+    assert_eq!(
+        creds.api_key, None,
+        "a platform model must not borrow the xAI session token"
+    );
+    assert_eq!(creds.auth_type, xai_chat_state::AuthType::ApiKey);
+    assert!(creds.platform_credential.is_none());
+    assert_eq!(creds.base_url, "https://platform.example/v1");
+}
+
+/// The sampler config for a platform model keeps its own bearer and headers.
+#[test]
+fn sampling_config_for_platform_model_uses_platform_auth() {
+    let platform = xai_grok_login::PlatformId::new("test-platform-without-credential");
+    let entry = ModelEntry::from_config_entry(
+        &ModelEntryConfig {
+            id: Some("platform-model".to_string()),
+            model: "platform-model".to_string(),
+            base_url: "https://platform.example/v1".to_string(),
+            platform: Some(platform.clone()),
+            ..Default::default()
+        },
+        platform.clone(),
+    );
+
+    let cfg = sampling_config_for_model(
+        &entry,
+        ResolvedCredentials {
+            api_key: Some("platform-token".to_string()),
+            base_url: "https://platform.example/v1".to_string(),
+            auth_type: xai_chat_state::AuthType::ApiKey,
+            auth_scheme: AuthScheme::Bearer,
+            platform,
+            platform_headers: vec![("x-platform-account".to_string(), "acct-1".to_string())],
+            platform_credential: None,
+        },
+        None,
+        None,
+        None,
+        None,
+    );
+
+    assert!(
+        cfg.platform_auth,
+        "platform model must request platform auth"
+    );
+    assert_eq!(cfg.api_key.as_deref(), Some("platform-token"));
+    assert_eq!(
+        cfg.extra_headers
+            .get("x-platform-account")
+            .map(String::as_str),
+        Some("acct-1"),
+        "platform headers must reach the request"
+    );
 }

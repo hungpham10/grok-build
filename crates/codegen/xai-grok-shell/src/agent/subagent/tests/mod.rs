@@ -2548,6 +2548,18 @@ fn subagent_auth_type_rule() {
     let api_key = acp::AuthMethodId::new(XAI_API_KEY_METHOD_ID);
     let byok = byok_model_entry("grok-byok");
     let plain = test_model_entry("grok-plain");
+    let platform = crate::agent::config::ModelEntry {
+        info: crate::agent::config::ModelInfo {
+            platform: xai_grok_login::PlatformId::new(xai_grok_login::platform::CHATGPT),
+            ..test_model_entry("gpt-platform").info
+        },
+        ..test_model_entry("gpt-platform")
+    };
+    assert_eq!(
+            super::subagent_auth_type(Some(&platform), &session),
+            AuthType::ApiKey,
+            "a platform model must never use the xAI session token"
+        );
     assert_eq!(
             super::subagent_auth_type(Some(&byok), &session),
             AuthType::ApiKey

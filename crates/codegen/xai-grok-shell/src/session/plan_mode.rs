@@ -285,7 +285,9 @@ impl PlanModeTracker {
         self.reminder_count = 0;
         self.awaiting_plan_approval = false;
         self.pending_activation = None;
-        self.pending_build_model = false;
+        // Do NOT clear `pending_build_model` here: approval may queue the switch
+        // before this runs, and clearing it would silently drop the build model.
+        // Consume it at the next turn, or clear it on abandon/cancel.
         true
     }
     /// Client toggled plan mode OFF.
@@ -482,6 +484,18 @@ mod tests {
         assert_eq!(t.state(), PlanModeState::Active);
         assert!(t.deactivate_approved());
         assert_eq!(t.state(), PlanModeState::Inactive);
+    }
+    #[test]
+    fn deactivate_approved_keeps_pending_build_model() {
+        let mut t = test_tracker();
+        t.enter_pending();
+        t.activate();
+        t.queue_pending_build_model();
+        assert!(t.deactivate_approved());
+        assert!(
+            t.take_pending_build_model(),
+            "approval must not drop a queued build-model switch"
+        );
     }
     #[test]
     fn user_exit_while_turn_in_flight() {
