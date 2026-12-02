@@ -7,8 +7,8 @@ use crate::agent::config::{self, ModelEntry};
 use crate::auth::PlatformId;
 use crate::remote::{FetchModelsResult, ModelSource, active_model_source};
 use xai_grok_cloud_config::remote_settings::{
-    CacheAuthMethod, ModelsCacheScope, ModelsPrefetch, fetch_catalog, prefetch_catalog_blocking,
-    scope_hash,
+    CACHE_TTL, CacheAuthMethod, ModelsCacheScope, ModelsPrefetch, fetch_catalog,
+    prefetch_catalog_blocking, scope_hash,
 };
 use xai_grok_login::GrokAuth;
 
@@ -71,18 +71,42 @@ fn platform_catalog_prefetch(enabled: bool) -> Option<IndexMap<String, ModelEntr
             origin: source.cache_origin(),
             identity: scope_hash(&["models-platform", source.platform_id(), source.account_id()]),
         };
-        let fetched =
-            prefetch_catalog_blocking(&ModelsCacheManager::new(), &scope, enabled, || {
-                let result = source.fetch(/*auth*/ None).ok()?;
-                if result.models.is_empty() {
+        // Each platform persists to its own `models_cache.<platform>.json` so a
+        // ChatGPT catalog and the xAI catalog never evict each other from the
+        // shared `models_cache.json`.
+        let cache_path = crate::util::grok_home::grok_home()
+            .join(format!("models_cache.{}.json", source.platform_id()));
+        let manager = ModelsCacheManager::at(cache_path, CACHE_TTL);
+        let fetched = prefetch_catalog_blocking(&manager, &scope, enabled, || {
+            let result = match source.fetch(/*auth*/ None) {
+                Ok(result) => result,
+                Err(error) => {
+                    tracing::warn!(
+                        platform = ?source.platform_id(),
+                        error = ?error,
+                        "platform catalog prefetch failed"
+                    );
                     return None;
                 }
-                Some((
-                    build_prefetched_map(result.models, /*base_url*/ None),
-                    result.etag,
-                ))
-            });
+            };
+            if result.models.is_empty() {
+                tracing::warn!(
+                    platform = ?source.platform_id(),
+                    "platform catalog prefetch returned 0 models"
+                );
+                return None;
+            }
+            Some((
+                build_prefetched_map(result.models, /*base_url*/ None),
+                result.etag,
+            ))
+        });
         if let Some(map) = fetched {
+            tracing::debug!(
+                platform = ?source.platform_id(),
+                count = map.len(),
+                "platform catalog prefetch ok"
+            );
             merged.extend(map);
         }
     }

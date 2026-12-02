@@ -212,3 +212,70 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote_settings::validation::{CacheAuthMethod, ModelsCacheScope};
+
+    fn scope(origin: &str, identity: &str) -> ModelsCacheScope {
+        ModelsCacheScope {
+            auth_method: CacheAuthMethod::ApiKey,
+            origin: origin.to_owned(),
+            identity: identity.to_owned(),
+        }
+    }
+
+    fn temp_base(tag: &str) -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "grok-models-cache-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("temp dir");
+        base
+    }
+
+    #[test]
+    fn cache_paths_are_distinct_per_platform() {
+        let base = temp_base("paths");
+        let xai = ModelsCacheManager::at(base.join(MODELS_CACHE_FILE), CACHE_TTL);
+        let chatgpt = ModelsCacheManager::at(base.join("models_cache.chatgpt.json"), CACHE_TTL);
+        assert_ne!(xai.path, chatgpt.path);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn platform_cache_miss_does_not_evict_xai_cache() {
+        let base = temp_base("evict");
+        let xai_mgr = ModelsCacheManager::at(base.join(MODELS_CACHE_FILE), CACHE_TTL);
+        let chatgpt_mgr = ModelsCacheManager::at(base.join("models_cache.chatgpt.json"), CACHE_TTL);
+        let xai_scope = scope("xai", "id-xai");
+        let chatgpt_scope = scope("chatgpt", "id-chatgpt");
+
+        let xai_models: IndexMap<String, String> = [("grok-4.7".to_owned(), "x".to_owned())]
+            .into_iter()
+            .collect();
+        let chatgpt_models: IndexMap<String, String> =
+            [("gpt-5.6-luna".to_owned(), "y".to_owned())]
+                .into_iter()
+                .collect();
+        let now = Utc::now();
+        xai_mgr.persist(&xai_models, None, &xai_scope, now);
+        chatgpt_mgr.persist(&chatgpt_models, None, &chatgpt_scope, now);
+
+        // Writing the platform cache must leave the xAI cache intact.
+        let hit = xai_mgr.load_fresh(&xai_scope).expect("xai cache hit");
+        assert!(hit.models.contains_key("grok-4.7"));
+        assert!(!hit.models.contains_key("gpt-5.6-luna"));
+
+        let chatgpt_hit = chatgpt_mgr
+            .load_fresh(&chatgpt_scope)
+            .expect("chatgpt cache hit");
+        assert!(chatgpt_hit.models.contains_key("gpt-5.6-luna"));
+        assert!(!chatgpt_hit.models.contains_key("grok-4.7"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
