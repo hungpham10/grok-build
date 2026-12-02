@@ -2957,6 +2957,35 @@ fn drop_model_tables_under_external_auth(config: &mut Config) {
         );
         });
 }
+/// Merge the prefetched catalog over the offline defaults.
+///
+/// A platform's offline seed list is only kept while that platform is *entirely
+/// absent* from the prefetch. When the prefetch carries any model for a
+/// platform, it is authoritative for that platform — reviving a retired slug
+/// would turn a stale seed into a hard 400 when the user selects it. Non-seed
+/// entries (bundled xAI models, local config) always survive.
+fn keep_unlisted_platform_seeds(
+    defaults: IndexMap<String, ModelEntry>,
+    prefetched: &IndexMap<String, ModelEntry>,
+) -> IndexMap<String, ModelEntry> {
+    // Platforms the prefetch actually covers (login platforms only; xAI is the
+    // default and is never treated as a seed platform).
+    let listed: std::collections::HashSet<&PlatformId> = prefetched
+        .values()
+        .map(|entry| &entry.info.platform)
+        .filter(|platform| !platform.is_grok())
+        .collect();
+    let mut resolved: IndexMap<String, ModelEntry> = prefetched.clone();
+    for (key, entry) in defaults {
+        let is_platform_seed = !entry.info.platform.is_grok();
+        let keep = !is_platform_seed || !listed.contains(&entry.info.platform);
+        if keep && !resolved.contains_key(&key) {
+            resolved.insert(key, entry);
+        }
+    }
+    resolved
+}
+
 /// Assemble the final model map. Priority (highest wins):
 /// config.toml `[model.*]` > prefetched (remote) > hardcoded defaults.
 pub(crate) fn resolve_model_list(
@@ -2964,6 +2993,7 @@ pub(crate) fn resolve_model_list(
     prefetched: Option<IndexMap<String, ModelEntry>>,
 ) -> IndexMap<String, ModelEntry> {
     let mut resolved: IndexMap<String, ModelEntry> = IndexMap::new();
+    let mut defaults: IndexMap<String, ModelEntry> = IndexMap::new();
     if cfg.endpoints.has_custom_endpoint() {
         tracing::info!(
             models_base_url = ?cfg.endpoints.models_base_url,
@@ -2971,9 +3001,9 @@ pub(crate) fn resolve_model_list(
             "custom models endpoint active, skipping built-in defaults",
         );
     } else {
-        let defaults = default_model_entries(&cfg.endpoints);
+        defaults = default_model_entries(&cfg.endpoints);
         tracing::debug!(count = defaults.len(), "loaded default models");
-        resolved.extend(defaults);
+        resolved.extend(defaults.clone());
     }
     if let Some(mut prefetched) = prefetched {
         tracing::debug!(count = prefetched.len(), "loaded prefetched models");
@@ -3006,7 +3036,7 @@ pub(crate) fn resolve_model_list(
                 tracing::debug!(model_key = %key, "prefetched model overriding default");
             }
         }
-        resolved = prefetched;
+        resolved = keep_unlisted_platform_seeds(defaults, &prefetched);
     }
     let mut explicit_api_backend_keys = std::collections::HashSet::new();
     let mut explicit_supports_effort_false_keys = std::collections::HashSet::new();

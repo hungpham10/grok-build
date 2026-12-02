@@ -8669,3 +8669,89 @@ fn test_model_entry(
         api_base_url: api_base_url.map(|s| s.to_string()),
     }
 }
+
+// --- keep_unlisted_platform_seeds -------------------------------------------
+
+const CHATGPT_SEED_SLUGS: [&str; 7] = [
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+    "gpt-5.5",
+    "gpt-5.4",
+    "gpt-5.4-mini",
+    "gpt-5.2",
+];
+
+fn platform_seed(slug: &str, platform: &str) -> ModelEntry {
+    let mut entry = ModelEntry::fallback(slug, &EndpointsConfig::default());
+    entry.info.platform = PlatformId::new(platform);
+    entry
+}
+
+fn seed_map(specs: &[(&str, &str)]) -> IndexMap<String, ModelEntry> {
+    specs
+        .iter()
+        .map(|(slug, platform)| ((*slug).to_owned(), platform_seed(slug, platform)))
+        .collect()
+}
+
+fn default_seeds() -> IndexMap<String, ModelEntry> {
+    let mut map = seed_map(&[("grok-4.7", "grok"), ("grok-4.6", "grok")]);
+    for slug in CHATGPT_SEED_SLUGS {
+        map.insert(slug.to_owned(), platform_seed(slug, "chatgpt"));
+    }
+    map
+}
+
+fn chatgpt_seed_count(map: &IndexMap<String, ModelEntry>) -> usize {
+    map.values()
+        .filter(|entry| entry.info.platform.as_str() == "chatgpt")
+        .count()
+}
+
+#[test]
+fn prefetch_missing_chatgpt_keeps_chatgpt_seeds() {
+    let defaults = default_seeds();
+    let prefetched = seed_map(&[("grok-4.7", "grok")]);
+    let resolved = keep_unlisted_platform_seeds(defaults, &prefetched);
+    assert_eq!(chatgpt_seed_count(&resolved), CHATGPT_SEED_SLUGS.len());
+}
+
+#[test]
+fn prefetch_with_chatgpt_replaces_seeds() {
+    let defaults = default_seeds();
+    let prefetched = seed_map(&[("gpt-5.6-luna", "chatgpt")]);
+    let resolved = keep_unlisted_platform_seeds(defaults, &prefetched);
+    // The platform is present, so no offline ChatGPT seed is revived.
+    assert_eq!(chatgpt_seed_count(&resolved), 1);
+    assert!(resolved.contains_key("gpt-5.6-luna"));
+}
+
+#[test]
+fn bundled_models_survive_any_prefetch() {
+    let defaults = default_seeds();
+    let prefetched = seed_map(&[("gpt-5.6-luna", "chatgpt")]);
+    let resolved = keep_unlisted_platform_seeds(defaults, &prefetched);
+    assert!(resolved.contains_key("grok-4.7"));
+    assert!(resolved.contains_key("grok-4.6"));
+}
+
+#[test]
+fn empty_prefetch_keeps_all_seeds() {
+    let defaults = default_seeds();
+    let prefetched = IndexMap::new();
+    let resolved = keep_unlisted_platform_seeds(defaults, &prefetched);
+    assert_eq!(resolved.len(), 2 + CHATGPT_SEED_SLUGS.len());
+}
+
+#[test]
+fn regression_prefetch_only_grok_keeps_chatgpt_list() {
+    // Exact repro: a single xAI model in the prefetch must not wipe the 7
+    // ChatGPT seeds.
+    let defaults = default_seeds();
+    let prefetched = seed_map(&[("grok-4.7", "grok")]);
+    let resolved = keep_unlisted_platform_seeds(defaults, &prefetched);
+    assert!(resolved.len() >= 8, "len={}", resolved.len());
+    assert_eq!(chatgpt_seed_count(&resolved), CHATGPT_SEED_SLUGS.len());
+    assert!(resolved.contains_key("grok-4.7"));
+}
